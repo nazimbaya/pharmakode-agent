@@ -1,4 +1,4 @@
-name: Build Agent Pharmakode (Windows)
+name: Build Setup Wizard Pharmakode (Windows)
 
 on:
   push:
@@ -6,33 +6,37 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-exe:
+  build-installer:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: "pip"
-      - name: Installer les dépendances
+
+      - name: Installer les dépendances Python
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-      - name: Compiler agent_pharmakode.exe
+
+      - name: Compiler agent_pharmakode (--onedir sans console)
         run: |
-          pyinstaller --noconfirm --onefile --noconsole --name agent_pharmakode agent_pharmakode.py
-      - name: Assembler le pack technicien
+          pyinstaller --noconfirm --onedir --noconsole --name agent_pharmakode agent_pharmakode.py
+
+      - name: Compiler l'assistant Windows (Setup_Pharmakode.exe)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path "Pack_Pharmakode_Labo" -Force | Out-Null
-          Copy-Item "dist\agent_pharmakode.exe" "Pack_Pharmakode_Labo\"
-          Copy-Item "Installer_Pharmakode.bat" "Pack_Pharmakode_Labo\"
-          Copy-Item "install.ps1" "Pack_Pharmakode_Labo\"
-          Copy-Item "Desinstaller_Pharmakode.bat" "Pack_Pharmakode_Labo\"
-          Copy-Item "uninstall.ps1" "Pack_Pharmakode_Labo\"
-      - name: Publier l'artefact téléchargeable
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y
+          }
+          & $iscc installer.iss
+
+      - name: Publier Setup_Pharmakode.exe
         uses: actions/upload-artifact@v4
         with:
-          name: Pack_Pharmakode_Labo
-          path: Pack_Pharmakode_Labo/
+          name: Setup_Pharmakode_Wizard
+          path: dist_installer/Setup_Pharmakode.exe
           retention-days: 90
