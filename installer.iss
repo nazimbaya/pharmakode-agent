@@ -107,7 +107,7 @@ begin
   begin
     if Trim(LaboPage.Values[0]) = '' then
     begin
-      MsgBox('Veuillez saisir l''identifiant du laboratoire (ex: labo_dr_gherbi).', mbError, MB_OK);
+      MsgBox('Veuillez saisir l''identifiant du laboratoire (ex: labo_dr_khoudour).', mbError, MB_OK);
       Result := False;
     end
     else if Trim(LaboPage.Values[2]) = '' then
