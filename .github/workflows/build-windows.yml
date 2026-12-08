@@ -28,6 +28,8 @@ jobs:
           Copy-Item "dist\agent_pharmakode.exe" "Pack_Pharmakode_Labo\"
           Copy-Item "Installer_Pharmakode.bat" "Pack_Pharmakode_Labo\"
           Copy-Item "install.ps1" "Pack_Pharmakode_Labo\"
+          Copy-Item "Desinstaller_Pharmakode.bat" "Pack_Pharmakode_Labo\"
+          Copy-Item "uninstall.ps1" "Pack_Pharmakode_Labo\"
       - name: Publier l'artefact téléchargeable
         uses: actions/upload-artifact@v4
         with:
