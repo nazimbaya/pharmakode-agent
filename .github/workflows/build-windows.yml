@@ -1,0 +1,36 @@
+name: Build Agent Pharmakode (Windows)
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - name: Installer les dépendances
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Compiler agent_pharmakode.exe
+        run: |
+          pyinstaller --noconfirm --onefile --noconsole --name agent_pharmakode agent_pharmakode.py
+      - name: Assembler le pack technicien
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path "Pack_Pharmakode_Labo" -Force | Out-Null
+          Copy-Item "dist\agent_pharmakode.exe" "Pack_Pharmakode_Labo\"
+          Copy-Item "Installer_Pharmakode.bat" "Pack_Pharmakode_Labo\"
+          Copy-Item "install.ps1" "Pack_Pharmakode_Labo\"
+      - name: Publier l'artefact téléchargeable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pack_Pharmakode_Labo
+          path: Pack_Pharmakode_Labo/
+          retention-days: 90

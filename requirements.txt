@@ -1,0 +1,6 @@
+requests
+pypdf
+pillow
+opencv-python-headless
+numpy
+pyinstaller

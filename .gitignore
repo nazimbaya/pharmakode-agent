@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+build/
+dist/
+*.spec
+*.log
+config.ini
+sent_history.json
+.DS_Store
