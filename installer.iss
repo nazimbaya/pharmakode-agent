@@ -2,18 +2,31 @@
 AppId={{8F3A2B1C-4D5E-6F70-8A9B-0C1D2E3F4A5B}
 AppName=Pharmakode Agent
 AppVersion=1.1.0
+AppVerName=Pharmakode Agent 1.1.0
 AppPublisher=Pharmakode
+AppPublisherURL=https://pharmakode.web.app
+AppSupportURL=https://pharmakode.web.app/dashboard
+VersionInfoVersion=1.1.0.0
+VersionInfoCompany=Pharmakode
+VersionInfoDescription=Assistant d'installation Pharmakode Agent (Notifications WhatsApp)
+VersionInfoProductName=Pharmakode Agent
 DefaultDirName=C:\Pharmakode
 DisableDirPage=yes
 DefaultGroupName=Pharmakode
 DisableProgramGroupPage=yes
+DisableWelcomePage=no
+DisableReadyPage=no
 OutputDir=dist_installer
 OutputBaseFilename=Setup_Pharmakode
 SetupIconFile=pharmakode.ico
-UninstallDisplayIcon={app}\agent_pharmakode.exe
+UninstallDisplayIcon={app}\pharmakode.ico
+WizardStyle=modern
+WizardResizable=no
+WizardImageFile=assets\wizard_sidebar_100.bmp,assets\wizard_sidebar_150.bmp,assets\wizard_sidebar_200.bmp
+WizardSmallImageFile=assets\wizard_header_100.bmp,assets\wizard_header_150.bmp,assets\wizard_header_200.bmp
+WizardImageStretch=yes
 Compression=lzma2/max
 SolidCompression=yes
-WizardStyle=modern
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
@@ -22,15 +35,29 @@ CloseApplications=force
 [Languages]
 Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 
+[Messages]
+SetupWindowTitle=Installation — Pharmakode Agent 1.1.0
+WelcomeLabel1=Bienvenue dans l'assistant d'installation de Pharmakode
+WelcomeLabel2=Cet assistant installe Pharmakode Agent (v1.1.0) en service d'arrière-plan Windows sur le poste de votre laboratoire.%n%n• 100 %% local : aucun bilan PDF ne quitte le laboratoire (Loi 18-07).%n• Compatible dossier local et partage réseau (\\SERVEUR\Dossier).%n• Démarrage automatique silencieux avec Windows.%n%nCliquez sur Suivant pour configurer votre laboratoire.
+FinishedHeadingLabel=Pharmakode Agent est installé et actif !
+FinishedLabel=L'installation est terminée avec succès.%n%nL'agent Pharmakode fonctionne désormais silencieusement en arrière-plan et démarrera automatiquement à chaque allumage du poste.%n%nSuivez vos notifications en temps réel sur votre Espace Laboratoire :%nhttps://pharmakode.web.app/dashboard
+
 [Files]
 Source: "dist\agent_pharmakode\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "pharmakode.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Dirs]
 Name: "{code:GetDossierExport}"; Check: IsLocalExportDir
 
+[Icons]
+Name: "{group}\Ouvrir le dossier Pharmakode"; Filename: "{app}"; IconFilename: "{app}\pharmakode.ico"
+Name: "{group}\Journal d'activité (pharmakode.log)"; Filename: "{app}\pharmakode.log"
+Name: "{group}\Désinstaller Pharmakode Agent"; Filename: "{uninstallexe}"; IconFilename: "{app}\pharmakode.ico"
+
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""try {{ Add-MpPreference -ExclusionPath '{app}' -ErrorAction SilentlyContinue }} catch {{}}"""; Flags: runhidden waituntilterminated
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Unregister-ScheduledTask -TaskName 'PharmakodeAgent' -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute '{app}\agent_pharmakode.exe' -WorkingDirectory '{app}'; $t = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn)); $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest; $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); Register-ScheduledTask -TaskName 'PharmakodeAgent' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; Start-ScheduledTask -TaskName 'PharmakodeAgent'"""; Flags: runhidden waituntilterminated
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""try {{ Add-MpPreference -ExclusionPath '{app}' -ErrorAction SilentlyContinue }} catch {{}}"""; StatusMsg: "Configuration de l'exclusion Windows Defender..."; Flags: runhidden waituntilterminated
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Unregister-ScheduledTask -TaskName 'PharmakodeAgent' -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute '{app}\agent_pharmakode.exe' -WorkingDirectory '{app}'; $t = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn)); $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest; $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); Register-ScheduledTask -TaskName 'PharmakodeAgent' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; Start-ScheduledTask -TaskName 'PharmakodeAgent'; Start-Sleep -Seconds 2"""; StatusMsg: "Activation et démarrage du service Windows Pharmakode..."; Flags: runhidden waituntilterminated
+Filename: "notepad.exe"; Parameters: """{app}\pharmakode.log"""; Description: "Ouvrir le journal d'activité (pharmakode.log) pour vérifier le démarrage"; Flags: postinstall nowait skipifsilent unchecked
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM agent_pharmakode.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillAgent"
@@ -39,6 +66,7 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Com
 
 [UninstallDelete]
 Type: files; Name: "{app}\config.ini"
+Type: files; Name: "{app}\config.ini.tmp"
 Type: files; Name: "{app}\sent_history.json*"
 Type: files; Name: "{app}\pharmakode.log*"
 
@@ -46,80 +74,155 @@ Type: files; Name: "{app}\pharmakode.log*"
 var
   LaboPage: TInputQueryWizardPage;
   DossierPage: TInputDirWizardPage;
+  ImportBtn: TNewButton;
+  ImportStatusLabel: TNewStaticText;
   LambdaUrlValue: String;
   TelsIgnorerValue: String;
   AntiDoublonValue: String;
   RegexDossierValue: String;
   RegexPatientValue: String;
 
+procedure LoadConfigFromIni(const IniPath: String);
+begin
+  LaboPage.Values[0] := GetIniString('LABORATOIRE', 'labo_id', '', IniPath);
+  LaboPage.Values[1] := GetIniString('LABORATOIRE', 'labo_nom', 'AUTO', IniPath);
+  LaboPage.Values[2] := GetIniString('API', 'api_secret', '', IniPath);
+  LaboPage.Values[3] := GetIniString('LABORATOIRE', 'url_portail_defaut', '', IniPath);
+  DossierPage.Values[0] := GetIniString('LABORATOIRE', 'dossier_export', 'C:\Pharmakode\Exports_SIL', IniPath);
+
+  LambdaUrlValue := GetIniString('API', 'lambda_url', 'https://fzajtajg4baxxmdxumk6xvaxqm0vvvga.lambda-url.eu-north-1.on.aws/', IniPath);
+  TelsIgnorerValue := GetIniString('LABORATOIRE', 'tels_labo_ignorer', '', IniPath);
+  AntiDoublonValue := GetIniString('LABORATOIRE', 'anti_doublon_heures', '24', IniPath);
+  RegexDossierValue := GetIniString('EXTRACTION_SIL', 'regex_dossier', '(?:N[\xB0o]?\s*)?(?:Dossier|Demande|R[\xE9e]f|Ref|Bilan|Code|ID)\s*(?:N[\xB0o]\s*)?[:#\xB0-]?\s*([A-Z0-9/_-]{3,})', IniPath);
+  RegexPatientValue := GetIniString('EXTRACTION_SIL', 'regex_patient', '(?:Patient|Nom\s*(?:&|et)?\s*Pr[\xE9e]nom|Nom|B[\xE9e]n[\xE9e]ficiaire)\s*[:#-]?\s*([A-Za-z\xC0-\xFF.''-]+(?:[^\S\r\n]+[A-Za-z\xC0-\xFF.''-]+)*)', IniPath);
+end;
+
+procedure OnImportConfigClick(Sender: TObject);
+var
+  SelectedFile: String;
+begin
+  SelectedFile := '';
+  if GetOpenFileName(
+    'Sélectionner le fichier config.ini du laboratoire',
+    SelectedFile,
+    ExpandConstant('{userdocs}'),
+    'Fichiers de configuration (*.ini)|*.ini|Tous les fichiers (*.*)|*.*',
+    'ini'
+  ) then
+  begin
+    LoadConfigFromIni(SelectedFile);
+    ImportStatusLabel.Caption := 'Configuration importée depuis : ' + ExtractFileName(SelectedFile);
+    ImportStatusLabel.Font.Color := $005B6E0A;
+  end;
+end;
+
 procedure InitializeWizard;
 var
-  SrcIni, ExistingIni, ActiveIni: String;
-  DefLaboId, DefLaboNom, DefSecret, DefUrl, DefDossier: String;
+  SrcIni, ExistingIni: String;
+  I, RowTop: Integer;
 begin
-  SrcIni := ExpandConstant('{src}\config.ini');
-  ExistingIni := 'C:\Pharmakode\config.ini';
-
-  if FileExists(SrcIni) then
-    ActiveIni := SrcIni
-  else if FileExists(ExistingIni) then
-    ActiveIni := ExistingIni
-  else
-    ActiveIni := SrcIni;
-
-  DefLaboId := GetIniString('LABORATOIRE', 'labo_id', '', ActiveIni);
-  DefLaboNom := GetIniString('LABORATOIRE', 'labo_nom', 'AUTO', ActiveIni);
-  DefSecret := GetIniString('API', 'api_secret', '', ActiveIni);
-  DefUrl := GetIniString('LABORATOIRE', 'url_portail_defaut', '', ActiveIni);
-  DefDossier := GetIniString('LABORATOIRE', 'dossier_export', 'C:\Pharmakode\Exports_SIL', ActiveIni);
-
-  LambdaUrlValue := GetIniString('API', 'lambda_url', 'https://fzajtajg4baxxmdxumk6xvaxqm0vvvga.lambda-url.eu-north-1.on.aws/', ActiveIni);
-  TelsIgnorerValue := GetIniString('LABORATOIRE', 'tels_labo_ignorer', '', ActiveIni);
-  AntiDoublonValue := GetIniString('LABORATOIRE', 'anti_doublon_heures', '24', ActiveIni);
-  RegexDossierValue := GetIniString('EXTRACTION_SIL', 'regex_dossier', '(?:N[\xB0o]?\s*)?(?:Dossier|Demande|R[\xE9e]f|Ref|Bilan|Code|ID)\s*(?:N[\xB0o]\s*)?[:#\xB0-]?\s*([A-Z0-9/_-]{3,})', ActiveIni);
-  RegexPatientValue := GetIniString('EXTRACTION_SIL', 'regex_patient', '(?:Patient|Nom\s*(?:&|et)?\s*Pr[\xE9e]nom|Nom|B[\xE9e]n[\xE9e]ficiaire)\s*[:#-]?\s*([A-Za-z\xC0-\xFF.''-]+(?:[^\S\r\n]+[A-Za-z\xC0-\xFF.''-]+)*)', ActiveIni);
-
   LaboPage := CreateInputQueryPage(
     wpWelcome,
     'Configuration du Laboratoire',
-    'Renseignez les identifiants fournis par la console Pharmakode',
-    'Si un fichier config.ini est placé à côté de Setup_Pharmakode.exe (ou déjà installé dans C:\Pharmakode), ces champs sont pré-remplis automatiquement.'
+    'Importez votre config.ini ou renseignez les identifiants Pharmakode',
+    'Importez le fichier config.ini téléchargé depuis la console Admin pour tout pré-remplir :'
   );
   LaboPage.Add('Identifiant laboratoire (labo_id) :', False);
-  LaboPage.Add('Nom du laboratoire (ou AUTO) :', False);
+  LaboPage.Add('Nom du laboratoire (ou AUTO pour détection automatique) :', False);
   LaboPage.Add('Jeton API secret (api_secret) :', False);
-  LaboPage.Add('URL portail résultats (optionnel) :', False);
+  LaboPage.Add('URL du portail résultats patients (optionnel) :', False);
 
-  LaboPage.Values[0] := DefLaboId;
-  LaboPage.Values[1] := DefLaboNom;
-  LaboPage.Values[2] := DefSecret;
-  LaboPage.Values[3] := DefUrl;
+  // Mise en page calibrée (100% à 200% DPI) : bouton Importer en haut, 4 champs en dessous
+  LaboPage.SubCaptionLabel.Height := ScaleY(18);
+
+  ImportBtn := TNewButton.Create(LaboPage);
+  ImportBtn.Parent := LaboPage.Surface;
+  ImportBtn.Left := 0;
+  ImportBtn.Top := ScaleY(24);
+  ImportBtn.Width := ScaleX(158);
+  ImportBtn.Height := ScaleY(25);
+  ImportBtn.Caption := 'Importer config.ini...';
+  ImportBtn.OnClick := @OnImportConfigClick;
+
+  ImportStatusLabel := TNewStaticText.Create(LaboPage);
+  ImportStatusLabel.Parent := LaboPage.Surface;
+  ImportStatusLabel.Left := ImportBtn.Left + ImportBtn.Width + ScaleX(10);
+  ImportStatusLabel.Top := ScaleY(29);
+  ImportStatusLabel.Width := LaboPage.SurfaceWidth - ImportStatusLabel.Left;
+  ImportStatusLabel.Height := ScaleY(18);
+  ImportStatusLabel.AutoSize := False;
+
+  for I := 0 to 3 do
+  begin
+    RowTop := ScaleY(58 + I * 42);
+    LaboPage.PromptLabels[I].Top := RowTop;
+    LaboPage.Edits[I].Top := RowTop + ScaleY(15);
+  end;
 
   DossierPage := CreateInputDirPage(
     LaboPage.ID,
     'Dossier d''export des bilans PDF (SIL)',
-    'Sélectionnez le dossier local ou réseau (ex: \\SERVEUR\Exports) où le SIL enregistre les bilans validés',
-    'Cliquez sur Parcourir pour choisir le dossier surveillé par Pharmakode, puis cliquez sur Suivant.',
+    'Choisissez le dossier où votre logiciel de laboratoire enregistre les bilans validés',
+    'Sélectionnez un dossier local (ex: C:\Pharmakode\Exports_SIL) ou saisissez directement un partage réseau UNC (ex: \\SERVEUR\Exports), puis cliquez sur Suivant.',
     False,
     ''
   );
-  DossierPage.Add('');
-  DossierPage.Values[0] := DefDossier;
+  DossierPage.Add('Dossier surveillé en temps réel :');
+
+  SrcIni := ExpandConstant('{src}\config.ini');
+  ExistingIni := 'C:\Pharmakode\config.ini';
+
+  if FileExists(SrcIni) then
+  begin
+    LoadConfigFromIni(SrcIni);
+    ImportStatusLabel.Caption := 'Pré-rempli depuis config.ini (adjacent).';
+    ImportStatusLabel.Font.Color := $005B6E0A;
+  end
+  else if FileExists(ExistingIni) then
+  begin
+    LoadConfigFromIni(ExistingIni);
+    ImportStatusLabel.Caption := 'Configuration existante reprise (mise à jour).';
+    ImportStatusLabel.Font.Color := $005B6E0A;
+  end
+  else
+  begin
+    LoadConfigFromIni(SrcIni);
+    ImportStatusLabel.Caption := 'Ou saisissez les identifiants ci-dessous.';
+    ImportStatusLabel.Font.Color := $00646464;
+  end;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  LaboIdClean, SecretClean: String;
 begin
   Result := True;
   if CurPageID = LaboPage.ID then
   begin
-    if Trim(LaboPage.Values[0]) = '' then
+    LaboIdClean := Trim(LaboPage.Values[0]);
+    SecretClean := Trim(LaboPage.Values[2]);
+
+    if LaboIdClean = '' then
     begin
-      MsgBox('Veuillez saisir l''identifiant du laboratoire (ex: labo_dr_khoudour).', mbError, MB_OK);
+      MsgBox('Veuillez saisir l''identifiant du laboratoire (ex: labo_dr_brahimi) ou importer votre fichier config.ini.', mbError, MB_OK);
       Result := False;
     end
-    else if Trim(LaboPage.Values[2]) = '' then
+    else if Pos(' ', LaboIdClean) > 0 then
     begin
-      MsgBox('Veuillez saisir le jeton API secret (ex: phk_...).', mbError, MB_OK);
+      MsgBox('L''identifiant laboratoire (labo_id) ne doit pas contenir d''espaces (ex: labo_dr_brahimi).', mbError, MB_OK);
+      Result := False;
+    end
+    else if SecretClean = '' then
+    begin
+      MsgBox('Veuillez saisir le jeton API secret (ex: phk_...) fourni dans la console Pharmakode.', mbError, MB_OK);
+      Result := False;
+    end;
+  end
+  else if CurPageID = DossierPage.ID then
+  begin
+    if Trim(DossierPage.Values[0]) = '' then
+    begin
+      MsgBox('Veuillez sélectionner ou saisir le dossier d''export des bilans PDF.', mbError, MB_OK);
       Result := False;
     end;
   end;
@@ -138,6 +241,54 @@ var
 begin
   DirPath := GetDossierExport('');
   Result := (Pos('\\', DirPath) <> 1);
+end;
+
+function MaskSecret(const Secret: String): String;
+var
+  S: String;
+  L: Integer;
+begin
+  S := Trim(Secret);
+  L := Length(S);
+  if L <= 8 then
+    Result := '••••••••'
+  else
+    Result := Copy(S, 1, 4) + '••••••••' + Copy(S, L - 3, 4);
+end;
+
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+var
+  S, NomVal, UrlVal, DossierVal, TypeDossier: String;
+begin
+  NomVal := Trim(LaboPage.Values[1]);
+  if NomVal = '' then
+    NomVal := 'AUTO (détection depuis le bilan PDF)';
+
+  UrlVal := Trim(LaboPage.Values[3]);
+  if UrlVal = '' then
+    UrlVal := 'Aucune (message standard : disponible à l''accueil)';
+
+  DossierVal := GetDossierExport('');
+  if IsLocalExportDir then
+    TypeDossier := 'Dossier local'
+  else
+    TypeDossier := 'Partage réseau UNC';
+
+  S := 'Paramètres du laboratoire :' + NewLine;
+  S := S + Space + 'Identifiant (labo_id) : ' + Trim(LaboPage.Values[0]) + NewLine;
+  S := S + Space + 'Nom du laboratoire : ' + NomVal + NewLine;
+  S := S + Space + 'Jeton API secret : ' + MaskSecret(LaboPage.Values[2]) + NewLine;
+  S := S + Space + 'Portail résultats : ' + UrlVal + NewLine + NewLine;
+
+  S := S + 'Surveillance des bilans PDF (SIL) :' + NewLine;
+  S := S + Space + 'Dossier surveillé : ' + DossierVal + ' (' + TypeDossier + ')' + NewLine;
+  S := S + Space + 'Confidentialité : 100 % local — aucun PDF envoyé (Loi 18-07)' + NewLine + NewLine;
+
+  S := S + 'Service d''arrière-plan Windows :' + NewLine;
+  S := S + Space + 'Installation : C:\Pharmakode' + NewLine;
+  S := S + Space + 'Tâche planifiée : PharmakodeAgent (SYSTEM, démarrage auto, 24h/24)' + NewLine;
+
+  Result := S;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
