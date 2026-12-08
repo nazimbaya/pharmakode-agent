@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8F3A2B1C-4D5E-6F70-8A9B-0C1D2E3F4A5B}
 AppName=Pharmakode Agent
-AppVersion=1.0.0
+AppVersion=1.1.0
 AppPublisher=Pharmakode
 DefaultDirName=C:\Pharmakode
 DisableDirPage=yes
@@ -26,12 +26,11 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 Source: "dist\agent_pharmakode\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Dirs]
-Name: "{code:GetDossierExport}"
+Name: "{code:GetDossierExport}"; Check: IsLocalExportDir
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""try {{ Add-MpPreference -ExclusionPath '{app}' -ErrorAction SilentlyContinue }} catch {{}}"""; Flags: runhidden waituntilterminated
-Filename: "schtasks.exe"; Parameters: "/Create /TN ""PharmakodeAgent"" /TR ""\""{app}\agent_pharmakode.exe\"""" /SC ONSTART /RU SYSTEM /RL HIGHEST /F"; Flags: runhidden waituntilterminated
-Filename: "schtasks.exe"; Parameters: "/Run /TN ""PharmakodeAgent"""; Flags: runhidden waituntilterminated
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Unregister-ScheduledTask -TaskName 'PharmakodeAgent' -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute '{app}\agent_pharmakode.exe' -WorkingDirectory '{app}'; $t = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn)); $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest; $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); Register-ScheduledTask -TaskName 'PharmakodeAgent' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; Start-ScheduledTask -TaskName 'PharmakodeAgent'"""; Flags: runhidden waituntilterminated
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM agent_pharmakode.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillAgent"
@@ -55,28 +54,36 @@ var
 
 procedure InitializeWizard;
 var
-  SrcIni: String;
+  SrcIni, ExistingIni, ActiveIni: String;
   DefLaboId, DefLaboNom, DefSecret, DefUrl, DefDossier: String;
 begin
   SrcIni := ExpandConstant('{src}\config.ini');
+  ExistingIni := 'C:\Pharmakode\config.ini';
 
-  DefLaboId := GetIniString('LABORATOIRE', 'labo_id', '', SrcIni);
-  DefLaboNom := GetIniString('LABORATOIRE', 'labo_nom', 'AUTO', SrcIni);
-  DefSecret := GetIniString('API', 'api_secret', '', SrcIni);
-  DefUrl := GetIniString('LABORATOIRE', 'url_portail_defaut', '', SrcIni);
-  DefDossier := GetIniString('LABORATOIRE', 'dossier_export', 'C:\Pharmakode\Exports_SIL', SrcIni);
+  if FileExists(SrcIni) then
+    ActiveIni := SrcIni
+  else if FileExists(ExistingIni) then
+    ActiveIni := ExistingIni
+  else
+    ActiveIni := SrcIni;
 
-  LambdaUrlValue := GetIniString('API', 'lambda_url', 'https://fzajtajg4baxxmdxumk6xvaxqm0vvvga.lambda-url.eu-north-1.on.aws/', SrcIni);
-  TelsIgnorerValue := GetIniString('LABORATOIRE', 'tels_labo_ignorer', '', SrcIni);
-  AntiDoublonValue := GetIniString('LABORATOIRE', 'anti_doublon_heures', '24', SrcIni);
-  RegexDossierValue := GetIniString('EXTRACTION_SIL', 'regex_dossier', '(?:N[\xB0o]?\s*)?(?:Dossier|Demande|R[\xE9e]f|Ref|Bilan|Code|ID)\s*[:#\xB0-]?\s*([A-Z0-9/_-]{3,})', SrcIni);
-  RegexPatientValue := GetIniString('EXTRACTION_SIL', 'regex_patient', '(?:Patient|Nom\s*(?:&|et)?\s*Pr[\xE9e]nom|Nom|B[\xE9e]n[\xE9e]ficiaire)\s*[:#-]?\s*([A-Za-z\xC0-\xFF.''-]+(?:[^\S\r\n]+[A-Za-z\xC0-\xFF.''-]+)*)', SrcIni);
+  DefLaboId := GetIniString('LABORATOIRE', 'labo_id', '', ActiveIni);
+  DefLaboNom := GetIniString('LABORATOIRE', 'labo_nom', 'AUTO', ActiveIni);
+  DefSecret := GetIniString('API', 'api_secret', '', ActiveIni);
+  DefUrl := GetIniString('LABORATOIRE', 'url_portail_defaut', '', ActiveIni);
+  DefDossier := GetIniString('LABORATOIRE', 'dossier_export', 'C:\Pharmakode\Exports_SIL', ActiveIni);
+
+  LambdaUrlValue := GetIniString('API', 'lambda_url', 'https://fzajtajg4baxxmdxumk6xvaxqm0vvvga.lambda-url.eu-north-1.on.aws/', ActiveIni);
+  TelsIgnorerValue := GetIniString('LABORATOIRE', 'tels_labo_ignorer', '', ActiveIni);
+  AntiDoublonValue := GetIniString('LABORATOIRE', 'anti_doublon_heures', '24', ActiveIni);
+  RegexDossierValue := GetIniString('EXTRACTION_SIL', 'regex_dossier', '(?:N[\xB0o]?\s*)?(?:Dossier|Demande|R[\xE9e]f|Ref|Bilan|Code|ID)\s*(?:N[\xB0o]\s*)?[:#\xB0-]?\s*([A-Z0-9/_-]{3,})', ActiveIni);
+  RegexPatientValue := GetIniString('EXTRACTION_SIL', 'regex_patient', '(?:Patient|Nom\s*(?:&|et)?\s*Pr[\xE9e]nom|Nom|B[\xE9e]n[\xE9e]ficiaire)\s*[:#-]?\s*([A-Za-z\xC0-\xFF.''-]+(?:[^\S\r\n]+[A-Za-z\xC0-\xFF.''-]+)*)', ActiveIni);
 
   LaboPage := CreateInputQueryPage(
     wpWelcome,
     'Configuration du Laboratoire',
     'Renseignez les identifiants fournis par la console Pharmakode',
-    'Si un fichier config.ini est placé à côté de Setup_Pharmakode.exe, ces champs sont pré-remplis automatiquement.'
+    'Si un fichier config.ini est placé à côté de Setup_Pharmakode.exe (ou déjà installé dans C:\Pharmakode), ces champs sont pré-remplis automatiquement.'
   );
   LaboPage.Add('Identifiant laboratoire (labo_id) :', False);
   LaboPage.Add('Nom du laboratoire (ou AUTO) :', False);
@@ -91,7 +98,7 @@ begin
   DossierPage := CreateInputDirPage(
     LaboPage.ID,
     'Dossier d''export des bilans PDF (SIL)',
-    'Sélectionnez le dossier où le logiciel du laboratoire enregistre les bilans validés',
+    'Sélectionnez le dossier local ou réseau (ex: \\SERVEUR\Exports) où le SIL enregistre les bilans validés',
     'Cliquez sur Parcourir pour choisir le dossier surveillé par Pharmakode, puis cliquez sur Suivant.',
     False,
     ''
@@ -123,6 +130,14 @@ begin
   Result := Trim(DossierPage.Values[0]);
   if Result = '' then
     Result := 'C:\Pharmakode\Exports_SIL';
+end;
+
+function IsLocalExportDir: Boolean;
+var
+  DirPath: String;
+begin
+  DirPath := GetDossierExport('');
+  Result := (Pos('\\', DirPath) <> 1);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

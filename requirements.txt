@@ -3,4 +3,6 @@ pypdf
 pillow
 opencv-python-headless
 numpy
+pymupdf
+rapidocr-onnxruntime
 pyinstaller
