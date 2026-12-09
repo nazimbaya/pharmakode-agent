@@ -84,31 +84,40 @@ var
 
 procedure LoadConfigFromIni(const IniPath: String);
 var
-  EffectiveIni, TempIni: String;
+  EffectiveIni, TempIni, SecretVal: String;
   RawBytes: AnsiString;
+  BracketPos: Integer;
 begin
   EffectiveIni := IniPath;
-  // Supprime un éventuel BOM UTF-8 (EF BB BF) afin que Windows GetIniString lise bien [API]
+  // Supprime tout BOM UTF-8 (EF BB BF) ou caractère invisible avant le premier '['
+  // afin que Windows GetIniString lise toujours la première section [API]
   if FileExists(IniPath) and LoadStringFromFile(IniPath, RawBytes) then
   begin
-    if (Length(RawBytes) >= 3) and (Ord(RawBytes[1]) = $EF) and (Ord(RawBytes[2]) = $BB) and (Ord(RawBytes[3]) = $BF) then
+    BracketPos := Pos('[', RawBytes);
+    if BracketPos > 1 then
     begin
-      Delete(RawBytes, 1, 3);
+      Delete(RawBytes, 1, BracketPos - 1);
       TempIni := ExpandConstant('{tmp}\pharmakode_import_clean.ini');
       if SaveStringToFile(TempIni, RawBytes, False) then
         EffectiveIni := TempIni;
     end;
   end;
 
-  LaboPage.Values[0] := GetIniString('LABORATOIRE', 'labo_id', '', EffectiveIni);
-  LaboPage.Values[1] := GetIniString('LABORATOIRE', 'labo_nom', 'AUTO', EffectiveIni);
-  LaboPage.Values[2] := GetIniString('API', 'api_secret', '', EffectiveIni);
-  LaboPage.Values[3] := GetIniString('LABORATOIRE', 'url_portail_defaut', '', EffectiveIni);
-  DossierPage.Values[0] := GetIniString('LABORATOIRE', 'dossier_export', 'C:\Pharmakode\Exports_SIL', EffectiveIni);
+  SecretVal := Trim(GetIniString('API', 'api_secret', '', EffectiveIni));
+  if SecretVal = '' then
+    SecretVal := Trim(GetIniString('API', 'agent_token', '', EffectiveIni));
+  if SecretVal = '' then
+    SecretVal := Trim(GetIniString('API', 'api_key', '', EffectiveIni));
 
-  LambdaUrlValue := GetIniString('API', 'lambda_url', 'https://fzajtajg4baxxmdxumk6xvaxqm0vvvga.lambda-url.eu-north-1.on.aws/', EffectiveIni);
-  TelsIgnorerValue := GetIniString('LABORATOIRE', 'tels_labo_ignorer', '', EffectiveIni);
-  AntiDoublonValue := GetIniString('LABORATOIRE', 'anti_doublon_heures', '24', EffectiveIni);
+  LaboPage.Values[0] := Trim(GetIniString('LABORATOIRE', 'labo_id', '', EffectiveIni));
+  LaboPage.Values[1] := Trim(GetIniString('LABORATOIRE', 'labo_nom', 'AUTO', EffectiveIni));
+  LaboPage.Values[2] := SecretVal;
+  LaboPage.Values[3] := Trim(GetIniString('LABORATOIRE', 'url_portail_defaut', '', EffectiveIni));
+  DossierPage.Values[0] := Trim(GetIniString('LABORATOIRE', 'dossier_export', 'C:\Pharmakode\Exports_SIL', EffectiveIni));
+
+  LambdaUrlValue := Trim(GetIniString('API', 'lambda_url', 'https://fzajtajg4baxxmdxumk6xvaxqm0vvvga.lambda-url.eu-north-1.on.aws/', EffectiveIni));
+  TelsIgnorerValue := Trim(GetIniString('LABORATOIRE', 'tels_labo_ignorer', '', EffectiveIni));
+  AntiDoublonValue := Trim(GetIniString('LABORATOIRE', 'anti_doublon_heures', '24', EffectiveIni));
   RegexDossierValue := GetIniString('EXTRACTION_SIL', 'regex_dossier', '(?:N[\xB0o]?\s*)?(?:Dossier|Demande|R[\xE9e]f|Ref|Bilan|Code|ID)\s*(?:N[\xB0o]\s*)?[:#\xB0-]?\s*([A-Z0-9/_-]{3,})', EffectiveIni);
   RegexPatientValue := GetIniString('EXTRACTION_SIL', 'regex_patient', '(?:Patient|Nom\s*(?:&|et)?\s*Pr[\xE9e]nom|Nom|B[\xE9e]n[\xE9e]ficiaire)\s*[:#-]?\s*([A-Za-z\xC0-\xFF.''-]+(?:[^\S\r\n]+[A-Za-z\xC0-\xFF.''-]+)*)', EffectiveIni);
 end;
