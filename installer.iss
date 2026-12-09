@@ -44,7 +44,7 @@ FinishedLabel=L'installation est terminée avec succès.%n%nL'agent Pharmakode f
 
 [Files]
 Source: "dist\agent_pharmakode\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "pharmakode.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "pharmakode.ico"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: WriteConfigIni
 
 [Dirs]
 Name: "{code:GetDossierExport}"; Check: IsLocalExportDir
@@ -83,18 +83,34 @@ var
   RegexPatientValue: String;
 
 procedure LoadConfigFromIni(const IniPath: String);
+var
+  EffectiveIni, TempIni: String;
+  RawBytes: AnsiString;
 begin
-  LaboPage.Values[0] := GetIniString('LABORATOIRE', 'labo_id', '', IniPath);
-  LaboPage.Values[1] := GetIniString('LABORATOIRE', 'labo_nom', 'AUTO', IniPath);
-  LaboPage.Values[2] := GetIniString('API', 'api_secret', '', IniPath);
-  LaboPage.Values[3] := GetIniString('LABORATOIRE', 'url_portail_defaut', '', IniPath);
-  DossierPage.Values[0] := GetIniString('LABORATOIRE', 'dossier_export', 'C:\Pharmakode\Exports_SIL', IniPath);
+  EffectiveIni := IniPath;
+  // Supprime un éventuel BOM UTF-8 (EF BB BF) afin que Windows GetIniString lise bien [API]
+  if FileExists(IniPath) and LoadStringFromFile(IniPath, RawBytes) then
+  begin
+    if (Length(RawBytes) >= 3) and (Ord(RawBytes[1]) = $EF) and (Ord(RawBytes[2]) = $BB) and (Ord(RawBytes[3]) = $BF) then
+    begin
+      Delete(RawBytes, 1, 3);
+      TempIni := ExpandConstant('{tmp}\pharmakode_import_clean.ini');
+      if SaveStringToFile(TempIni, RawBytes, False) then
+        EffectiveIni := TempIni;
+    end;
+  end;
 
-  LambdaUrlValue := GetIniString('API', 'lambda_url', 'https://fzajtajg4baxxmdxumk6xvaxqm0vvvga.lambda-url.eu-north-1.on.aws/', IniPath);
-  TelsIgnorerValue := GetIniString('LABORATOIRE', 'tels_labo_ignorer', '', IniPath);
-  AntiDoublonValue := GetIniString('LABORATOIRE', 'anti_doublon_heures', '24', IniPath);
-  RegexDossierValue := GetIniString('EXTRACTION_SIL', 'regex_dossier', '(?:N[\xB0o]?\s*)?(?:Dossier|Demande|R[\xE9e]f|Ref|Bilan|Code|ID)\s*(?:N[\xB0o]\s*)?[:#\xB0-]?\s*([A-Z0-9/_-]{3,})', IniPath);
-  RegexPatientValue := GetIniString('EXTRACTION_SIL', 'regex_patient', '(?:Patient|Nom\s*(?:&|et)?\s*Pr[\xE9e]nom|Nom|B[\xE9e]n[\xE9e]ficiaire)\s*[:#-]?\s*([A-Za-z\xC0-\xFF.''-]+(?:[^\S\r\n]+[A-Za-z\xC0-\xFF.''-]+)*)', IniPath);
+  LaboPage.Values[0] := GetIniString('LABORATOIRE', 'labo_id', '', EffectiveIni);
+  LaboPage.Values[1] := GetIniString('LABORATOIRE', 'labo_nom', 'AUTO', EffectiveIni);
+  LaboPage.Values[2] := GetIniString('API', 'api_secret', '', EffectiveIni);
+  LaboPage.Values[3] := GetIniString('LABORATOIRE', 'url_portail_defaut', '', EffectiveIni);
+  DossierPage.Values[0] := GetIniString('LABORATOIRE', 'dossier_export', 'C:\Pharmakode\Exports_SIL', EffectiveIni);
+
+  LambdaUrlValue := GetIniString('API', 'lambda_url', 'https://fzajtajg4baxxmdxumk6xvaxqm0vvvga.lambda-url.eu-north-1.on.aws/', EffectiveIni);
+  TelsIgnorerValue := GetIniString('LABORATOIRE', 'tels_labo_ignorer', '', EffectiveIni);
+  AntiDoublonValue := GetIniString('LABORATOIRE', 'anti_doublon_heures', '24', EffectiveIni);
+  RegexDossierValue := GetIniString('EXTRACTION_SIL', 'regex_dossier', '(?:N[\xB0o]?\s*)?(?:Dossier|Demande|R[\xE9e]f|Ref|Bilan|Code|ID)\s*(?:N[\xB0o]\s*)?[:#\xB0-]?\s*([A-Z0-9/_-]{3,})', EffectiveIni);
+  RegexPatientValue := GetIniString('EXTRACTION_SIL', 'regex_patient', '(?:Patient|Nom\s*(?:&|et)?\s*Pr[\xE9e]nom|Nom|B[\xE9e]n[\xE9e]ficiaire)\s*[:#-]?\s*([A-Za-z\xC0-\xFF.''-]+(?:[^\S\r\n]+[A-Za-z\xC0-\xFF.''-]+)*)', EffectiveIni);
 end;
 
 procedure OnImportConfigClick(Sender: TObject);
@@ -299,35 +315,43 @@ begin
   Result := '';
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+procedure WriteConfigIni;
 var
   Lines: TArrayOfString;
-  LaboNomVal: String;
+  LaboNomVal, TargetIni: String;
+  RawBytes: AnsiString;
 begin
-  if CurStep = ssPostInstall then
+  LaboNomVal := Trim(LaboPage.Values[1]);
+  if LaboNomVal = '' then
+    LaboNomVal := 'AUTO';
+
+  SetArrayLength(Lines, 16);
+  Lines[0] := '[API]';
+  Lines[1] := 'lambda_url = ' + LambdaUrlValue;
+  Lines[2] := 'api_secret = ' + Trim(LaboPage.Values[2]);
+  Lines[3] := '';
+  Lines[4] := '[LABORATOIRE]';
+  Lines[5] := 'labo_id = ' + Trim(LaboPage.Values[0]);
+  Lines[6] := 'labo_nom = ' + LaboNomVal;
+  Lines[7] := 'dossier_export = ' + GetDossierExport('');
+  Lines[8] := 'url_portail_defaut = ' + Trim(LaboPage.Values[3]);
+  Lines[9] := 'tels_labo_ignorer = ' + TelsIgnorerValue;
+  Lines[10] := 'anti_doublon_heures = ' + AntiDoublonValue;
+  Lines[11] := '';
+  Lines[12] := '[EXTRACTION_SIL]';
+  Lines[13] := 'regex_dossier = ' + RegexDossierValue;
+  Lines[14] := 'regex_patient = ' + RegexPatientValue;
+  Lines[15] := '';
+
+  // Écrit en UTF-8 sans BOM AVANT l'exécution de [Run] (compatible toutes versions Inno Setup 6.x)
+  TargetIni := ExpandConstant('{app}\config.ini');
+  SaveStringsToUTF8File(TargetIni, Lines, False);
+  if LoadStringFromFile(TargetIni, RawBytes) then
   begin
-    LaboNomVal := Trim(LaboPage.Values[1]);
-    if LaboNomVal = '' then
-      LaboNomVal := 'AUTO';
-
-    SetArrayLength(Lines, 16);
-    Lines[0] := '[API]';
-    Lines[1] := 'lambda_url = ' + LambdaUrlValue;
-    Lines[2] := 'api_secret = ' + Trim(LaboPage.Values[2]);
-    Lines[3] := '';
-    Lines[4] := '[LABORATOIRE]';
-    Lines[5] := 'labo_id = ' + Trim(LaboPage.Values[0]);
-    Lines[6] := 'labo_nom = ' + LaboNomVal;
-    Lines[7] := 'dossier_export = ' + GetDossierExport('');
-    Lines[8] := 'url_portail_defaut = ' + Trim(LaboPage.Values[3]);
-    Lines[9] := 'tels_labo_ignorer = ' + TelsIgnorerValue;
-    Lines[10] := 'anti_doublon_heures = ' + AntiDoublonValue;
-    Lines[11] := '';
-    Lines[12] := '[EXTRACTION_SIL]';
-    Lines[13] := 'regex_dossier = ' + RegexDossierValue;
-    Lines[14] := 'regex_patient = ' + RegexPatientValue;
-    Lines[15] := '';
-
-    SaveStringsToUTF8File(ExpandConstant('{app}\config.ini'), Lines, False);
+    if (Length(RawBytes) >= 3) and (Ord(RawBytes[1]) = $EF) and (Ord(RawBytes[2]) = $BB) and (Ord(RawBytes[3]) = $BF) then
+    begin
+      Delete(RawBytes, 1, 3);
+      SaveStringToFile(TargetIni, RawBytes, False);
+    end;
   end;
 end;

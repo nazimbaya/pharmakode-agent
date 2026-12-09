@@ -246,12 +246,20 @@ def traiter_pdf(chemin, config, anti_doublon, session) -> bool:
         logger.info(f"Doublon bloqué (déjà envoyé dans la fenêtre anti-doublon) : {cle_dedup}")
         return True
 
+    labo_id = labo_cfg.get("labo_id", "").strip()
+    if not labo_id or labo_id == "A_CONFIGURER":
+        logger.warning(
+            f"Configuration incomplète (labo_id=A_CONFIGURER) — envoi suspendu pour '{nom_fichier}'. "
+            "Vérifiez C:\\Pharmakode\\config.ini."
+        )
+        return False
+
     nom_labo_envoi = labo_cfg.get("labo_nom", "").strip()
     if not nom_labo_envoi or nom_labo_envoi.upper() == "AUTO":
         nom_labo_envoi = "Votre Laboratoire d'Analyses"
 
     payload = {
-        "labo_id": labo_cfg.get("labo_id", "demo").strip(),
+        "labo_id": labo_id,
         "labo_nom": nom_labo_envoi,
         "dossier_ref": dossier,
         "patient_prenom": prenom,
@@ -308,6 +316,7 @@ def lister_pdfs_scandir(dossier_racine: str) -> tuple[bool, dict[str, float]]:
 def main():
     _mutex = verrou_instance_unique()
     config = charger_config()
+    config_mtime = os.path.getmtime(CONFIG_PATH) if os.path.exists(CONFIG_PATH) else 0.0
     labo_cfg = config["LABORATOIRE"]
 
     dossier_export = labo_cfg["dossier_export"].strip()
@@ -342,6 +351,25 @@ def main():
     try:
         while True:
             try:
+                # Rechargement à chaud si config.ini est modifié sur le disque
+                try:
+                    mtime_actuel = os.path.getmtime(CONFIG_PATH)
+                    if mtime_actuel != config_mtime:
+                        config_mtime = mtime_actuel
+                        config = charger_config()
+                        labo_cfg = config["LABORATOIRE"]
+                        nouveau_dossier = labo_cfg["dossier_export"].strip()
+                        if nouveau_dossier != dossier_export:
+                            dossier_export = nouveau_dossier
+                            preparer_dossier_export(dossier_export)
+                        logger.info(
+                            f"Configuration rechargée à chaud | labo_id={labo_cfg['labo_id']} | dossier={dossier_export}"
+                        )
+                        if envoyer_heartbeat(session_http, config):
+                            prochain_heartbeat = time.monotonic() + HEARTBEAT_INTERVAL_SEC
+                except OSError:
+                    pass
+
                 now_mono = time.monotonic()
                 if now_mono >= prochain_heartbeat:
                     hb_ok = envoyer_heartbeat(session_http, config)
