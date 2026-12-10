@@ -42,6 +42,12 @@ from agent_modules.pdf_extractor import (
     extraire_telephone_patient,
     normaliser_mobile_dz,
 )
+from agent_modules.auto_updater import (
+    DEFAULT_UPDATE_MANIFEST_URL,
+    UPDATE_CHECK_INTERVAL_SEC,
+    UPDATE_INITIAL_DELAY_SEC,
+    verifier_et_appliquer_mise_a_jour,
+)
 from agent_modules.diagnostic import (
     executer_diagnostic,
     formater_rapport_texte,
@@ -418,6 +424,7 @@ def main(argv=None):
     prochain_heartbeat = time.monotonic() + (
         HEARTBEAT_INTERVAL_SEC if hb_ok else HEARTBEAT_RETRY_SEC
     )
+    prochaine_verif_maj = time.monotonic() + UPDATE_INITIAL_DELAY_SEC
 
     try:
         while True:
@@ -448,6 +455,26 @@ def main(argv=None):
                     prochain_heartbeat = now_mono + (
                         HEARTBEAT_INTERVAL_SEC if hb_ok else HEARTBEAT_RETRY_SEC
                     )
+
+                # Vérification quotidienne d'auto-mise à jour silencieuse (uniquement en mode .exe compilé)
+                if now_mono >= prochaine_verif_maj:
+                    prochaine_verif_maj = now_mono + UPDATE_CHECK_INTERVAL_SEC
+                    auto_upd_on = str(labo_cfg.get("auto_update", "true")).strip().lower() not in (
+                        "0", "false", "no", "non", "off"
+                    )
+                    manifest_url = str(
+                        labo_cfg.get("update_manifest_url", DEFAULT_UPDATE_MANIFEST_URL)
+                    ).strip()
+                    maj_statut = verifier_et_appliquer_mise_a_jour(
+                        session=session_http,
+                        manifest_url=manifest_url,
+                        current_version=AGENT_VERSION,
+                        auto_update_enabled=auto_upd_on,
+                        logger=logger,
+                    )
+                    if maj_statut == "UPDATE_LAUNCHED":
+                        logger.info("Mise à jour silencieuse en cours — arrêt propre imminent.")
+                        time.sleep(5.0)
 
                 # Dépilement automatique de la file nocturne dès la sortie des heures calmes
                 if len(file_attente) > 0 and not heures_calmes.est_actif_maintenant():

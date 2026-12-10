@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8F3A2B1C-4D5E-6F70-8A9B-0C1D2E3F4A5B}
 AppName=Pharmakode Agent
-AppVersion=1.2.0
+AppVersion=1.2.1
 AppVerName=Pharmakode Agent 1.2.0
 AppPublisher=Pharmakode
 AppPublisherURL=https://pharmakode.dz
@@ -333,6 +333,12 @@ var
   LaboNomVal, TargetIni: String;
   RawBytes: AnsiString;
 begin
+  TargetIni := ExpandConstant('{app}\config.ini');
+
+  // Lors d'une mise à jour silencieuse (/VERYSILENT), préserver intégralement le config.ini existant
+  if WizardSilent and FileExists(TargetIni) then
+    Exit;
+
   LaboNomVal := Trim(LaboPage.Values[1]);
   if LaboNomVal = '' then
     LaboNomVal := 'AUTO';
@@ -356,7 +362,6 @@ begin
   Lines[15] := '';
 
   // Écrit en UTF-8 sans BOM AVANT l'exécution de [Run] (compatible toutes versions Inno Setup 6.x)
-  TargetIni := ExpandConstant('{app}\config.ini');
   SaveStringsToUTF8File(TargetIni, Lines, False);
   if LoadStringFromFile(TargetIni, RawBytes) then
   begin

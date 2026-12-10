@@ -21,6 +21,8 @@ def build_config_defaults(base_dir: str) -> dict:
             "heures_calmes_actives": "false",
             "heure_calme_debut": "21:00",
             "heure_calme_fin": "07:30",
+            "auto_update": "true",
+            "update_manifest_url": "https://pharmakode.dz/agent/version.json",
         },
         "EXTRACTION_SIL": {
             "regex_dossier": r"(?:N[\xB0o]?\s*)?(?:Dossier|Demande|R[\xE9e]f|Ref|Bilan|Code|ID)\s*(?:N[\xB0o]\s*)?[:#\xB0-]?\s*([A-Z0-9/_-]{3,})",

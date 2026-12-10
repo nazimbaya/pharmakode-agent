@@ -21,9 +21,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Compiler agent_pharmakode (--onedir avec icône, OCR local et diagnostic GUI)
+      - name: Compiler agent_pharmakode (--onedir avec icône, OCR local, diagnostic et auto-update)
         run: |
-          pyinstaller --noconfirm --onedir --noconsole --icon=pharmakode.ico --name agent_pharmakode --collect-data rapidocr_onnxruntime --hidden-import rapidocr_onnxruntime --hidden-import fitz --hidden-import tkinter --hidden-import agent_modules --hidden-import agent_modules.quiet_hours --hidden-import agent_modules.diagnostic agent_pharmakode.py
+          pyinstaller --noconfirm --onedir --noconsole --icon=pharmakode.ico --name agent_pharmakode --collect-data rapidocr_onnxruntime --hidden-import rapidocr_onnxruntime --hidden-import fitz --hidden-import tkinter --hidden-import agent_modules --hidden-import agent_modules.quiet_hours --hidden-import agent_modules.diagnostic --hidden-import agent_modules.auto_updater agent_pharmakode.py
 
       - name: Compiler l'assistant Windows (Setup_Pharmakode.exe)
         shell: pwsh
@@ -34,9 +34,27 @@ jobs:
           }
           & $iscc installer.iss
 
-      - name: Publier Setup_Pharmakode.exe
+      - name: Générer version.json avec empreinte SHA-256 (Auto-Update)
+        shell: pwsh
+        run: |
+          $ver = python -c "from agent_modules import AGENT_VERSION; print(AGENT_VERSION)"
+          $hash = (Get-FileHash -Algorithm SHA256 -Path "dist_installer/Setup_Pharmakode.exe").Hash.ToLower()
+          $manifest = @{
+            version = $ver.Trim()
+            url = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/v$($ver.Trim())/Setup_Pharmakode.exe"
+            sha256 = $hash
+            min_version = "1.2.0"
+            notes = "Mise à jour Pharmakode Agent v$($ver.Trim())"
+          } | ConvertTo-Json -Depth 3
+          Set-Content -Path "dist_installer/version.json" -Value $manifest -Encoding UTF8
+          Write-Host "Manifeste généré :"
+          Write-Host $manifest
+
+      - name: Publier Setup_Pharmakode.exe et version.json
         uses: actions/upload-artifact@v4
         with:
           name: Setup_Pharmakode_Wizard
-          path: dist_installer/Setup_Pharmakode.exe
+          path: |
+            dist_installer/Setup_Pharmakode.exe
+            dist_installer/version.json
           retention-days: 90
