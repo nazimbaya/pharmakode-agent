@@ -42,10 +42,18 @@ from agent_modules.pdf_extractor import (
     extraire_telephone_patient,
     normaliser_mobile_dz,
 )
+from agent_modules.diagnostic import (
+    executer_diagnostic,
+    formater_rapport_texte,
+    lancer_interface_diagnostic,
+)
+from agent_modules.quiet_hours import FileAttenteNocturne, ReglagesHeuresCalmes
 
 CONFIG_PATH = os.path.join(BASE_DIR, "config.ini")
 HISTORY_PATH = os.path.join(BASE_DIR, "sent_history.json")
+QUEUE_PATH = os.path.join(BASE_DIR, "pending_queue.json")
 LOG_PATH = os.path.join(BASE_DIR, "pharmakode.log")
+ICON_PATH = os.path.join(BASE_DIR, "pharmakode.ico")
 
 AWS_TIMEOUT = (5, 15)
 MAX_RETRIES_AWS = 3
@@ -140,7 +148,7 @@ def _valider_lambda_url(lambda_url: str) -> bool:
     return bool(lambda_url and lambda_url.lower().startswith(("https://", "http://")))
 
 
-def envoyer_vers_lambda(session, api_cfg, payload) -> str:
+def envoyer_vers_lambda(session, api_cfg, payload, heures_calmes=None) -> str:
     """
     Envoie un payload JSON vers AWS Lambda avec retries sur erreurs réseau/5xx/429.
     Retourne 'OK', 'PERMANENT_ERROR' (4xx non retryable) ou 'TRANSIENT_ERROR'.
@@ -161,6 +169,13 @@ def envoyer_vers_lambda(session, api_cfg, payload) -> str:
                 timeout=AWS_TIMEOUT,
             )
             if 200 <= resp.status_code < 300:
+                if heures_calmes is not None:
+                    try:
+                        body_json = resp.json()
+                        if isinstance(body_json, dict) and "quiet_hours" in body_json:
+                            heures_calmes.appliquer_distant(body_json.get("quiet_hours"), logger=logger)
+                    except Exception:
+                        pass
                 return "OK"
             if resp.status_code == 402:
                 logger.error(
@@ -188,8 +203,8 @@ def envoyer_vers_lambda(session, api_cfg, payload) -> str:
     return "TRANSIENT_ERROR"
 
 
-def envoyer_heartbeat(session, config) -> bool:
-    """Envoie un signal de vie léger (action='heartbeat') au backend AWS Lambda."""
+def envoyer_heartbeat(session, config, heures_calmes=None) -> bool:
+    """Envoie un signal de vie léger (action='heartbeat') au backend AWS Lambda et synchronise les réglages."""
     api_cfg = config["API"]
     labo_cfg = config["LABORATOIRE"]
     lambda_url = api_cfg.get("lambda_url", "").strip()
@@ -214,6 +229,13 @@ def envoyer_heartbeat(session, config) -> bool:
             timeout=AWS_TIMEOUT,
         )
         if 200 <= resp.status_code < 300:
+            if heures_calmes is not None:
+                try:
+                    body_json = resp.json()
+                    if isinstance(body_json, dict) and "quiet_hours" in body_json:
+                        heures_calmes.appliquer_distant(body_json.get("quiet_hours"), logger=logger)
+                except Exception:
+                    pass
             logger.info(
                 f"Heartbeat OK | labo={labo_id} | version={AGENT_VERSION} | dossier={payload['dossier_export']}"
             )
@@ -224,7 +246,15 @@ def envoyer_heartbeat(session, config) -> bool:
     return False
 
 
-def traiter_pdf(chemin, config, anti_doublon, session) -> bool:
+def traiter_pdf(
+    chemin,
+    config,
+    anti_doublon,
+    session,
+    file_attente=None,
+    heures_calmes=None,
+    maintenant=None,
+) -> bool:
     nom_fichier = os.path.basename(chemin)
     labo_cfg = config["LABORATOIRE"]
 
@@ -267,7 +297,21 @@ def traiter_pdf(chemin, config, anti_doublon, session) -> bool:
         "url_portail": url_portail,
     }
 
-    statut_envoi = envoyer_vers_lambda(session, config["API"], payload)
+    # Heures calmes (anti-envoi nocturne) : mise en attente locale jusqu'à l'heure de reprise
+    if (
+        file_attente is not None
+        and heures_calmes is not None
+        and heures_calmes.est_actif_maintenant(now=maintenant)
+    ):
+        ajoute = file_attente.ajouter(cle_dedup, payload)
+        if ajoute:
+            logger.info(
+                f"Heures calmes ({heures_calmes.debut}–{heures_calmes.fin}) | "
+                f"mis en attente pour {heures_calmes.fin} | dossier={dossier} | tel=***{tel[-4:]}"
+            )
+        return True
+
+    statut_envoi = envoyer_vers_lambda(session, config["API"], payload, heures_calmes=heures_calmes)
     if statut_envoi == "OK":
         anti_doublon.marquer_envoye(cle_dedup)
         logger.info(f"OK | labo={payload['labo_id']} | dossier={dossier} | tel=***{tel[-4:]}")
@@ -313,7 +357,32 @@ def lister_pdfs_scandir(dossier_racine: str) -> tuple[bool, dict[str, float]]:
     return True, fichiers_pdf
 
 
-def main():
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
+
+    # Mode « Diagnostiquer Pharmakode » (exécuté AVANT le mutex pour cohabiter avec le service SYSTEM)
+    if "--diagnostic" in args or "-d" in args:
+        rc = lancer_interface_diagnostic(
+            config_path=CONFIG_PATH,
+            base_dir=BASE_DIR,
+            history_path=HISTORY_PATH,
+            queue_path=QUEUE_PATH,
+            log_path=LOG_PATH,
+            icon_path=ICON_PATH,
+        )
+        sys.exit(rc)
+
+    if "--diagnostic-cli" in args:
+        rapport = executer_diagnostic(
+            config_path=CONFIG_PATH,
+            base_dir=BASE_DIR,
+            history_path=HISTORY_PATH,
+            queue_path=QUEUE_PATH,
+            log_path=LOG_PATH,
+        )
+        print(formater_rapport_texte(rapport))
+        sys.exit(0 if rapport["statut_global"] == "OK" else 1)
+
     _mutex = verrou_instance_unique()
     config = charger_config()
     config_mtime = os.path.getmtime(CONFIG_PATH) if os.path.exists(CONFIG_PATH) else 0.0
@@ -325,6 +394,8 @@ def main():
     anti_doublon = GestionnaireAntiDoublon(
         HISTORY_PATH, fenetre_heures=labo_cfg.get("anti_doublon_heures", 24), logger=logger
     )
+    heures_calmes = ReglagesHeuresCalmes.depuis_config(labo_cfg)
+    file_attente = FileAttenteNocturne(QUEUE_PATH, logger=logger)
     session_http = requests.Session()
 
     seuil_demarrage = time.time() - FENETRE_RATTRAPAGE_DEMARRAGE_SEC
@@ -343,7 +414,7 @@ def main():
     )
 
     # Heartbeat initial au démarrage (puis toutes les 4h, ou retry après 15 min si échec initial)
-    hb_ok = envoyer_heartbeat(session_http, config)
+    hb_ok = envoyer_heartbeat(session_http, config, heures_calmes=heures_calmes)
     prochain_heartbeat = time.monotonic() + (
         HEARTBEAT_INTERVAL_SEC if hb_ok else HEARTBEAT_RETRY_SEC
     )
@@ -358,6 +429,7 @@ def main():
                         config_mtime = mtime_actuel
                         config = charger_config()
                         labo_cfg = config["LABORATOIRE"]
+                        heures_calmes = ReglagesHeuresCalmes.depuis_config(labo_cfg)
                         nouveau_dossier = labo_cfg["dossier_export"].strip()
                         if nouveau_dossier != dossier_export:
                             dossier_export = nouveau_dossier
@@ -365,17 +437,28 @@ def main():
                         logger.info(
                             f"Configuration rechargée à chaud | labo_id={labo_cfg['labo_id']} | dossier={dossier_export}"
                         )
-                        if envoyer_heartbeat(session_http, config):
+                        if envoyer_heartbeat(session_http, config, heures_calmes=heures_calmes):
                             prochain_heartbeat = time.monotonic() + HEARTBEAT_INTERVAL_SEC
                 except OSError:
                     pass
 
                 now_mono = time.monotonic()
                 if now_mono >= prochain_heartbeat:
-                    hb_ok = envoyer_heartbeat(session_http, config)
+                    hb_ok = envoyer_heartbeat(session_http, config, heures_calmes=heures_calmes)
                     prochain_heartbeat = now_mono + (
                         HEARTBEAT_INTERVAL_SEC if hb_ok else HEARTBEAT_RETRY_SEC
                     )
+
+                # Dépilement automatique de la file nocturne dès la sortie des heures calmes
+                if len(file_attente) > 0 and not heures_calmes.est_actif_maintenant():
+                    nb_depiles = file_attente.depiler_tous(
+                        lambda p: envoyer_vers_lambda(
+                            session_http, config["API"], p, heures_calmes=heures_calmes
+                        ),
+                        anti_doublon,
+                    )
+                    if nb_depiles > 0:
+                        logger.info(f"Reprise matinale : {nb_depiles} notification(s) nocturne(s) envoyée(s).")
 
                 accessible, actuels = lister_pdfs_scandir(dossier_export)
                 if not accessible:
@@ -413,7 +496,14 @@ def main():
                             logger.error(f"Abandon après {MAX_RETRIES_FICHIER} échecs : {chemin}")
                             continue
 
-                        if traiter_pdf(chemin, config, anti_doublon, session_http):
+                        if traiter_pdf(
+                            chemin,
+                            config,
+                            anti_doublon,
+                            session_http,
+                            file_attente=file_attente,
+                            heures_calmes=heures_calmes,
+                        ):
                             etat_fichiers[chemin] = mtime
                             echecs_par_fichier.pop(cle_tentative, None)
                         else:

@@ -1,12 +1,12 @@
 [Setup]
 AppId={{8F3A2B1C-4D5E-6F70-8A9B-0C1D2E3F4A5B}
 AppName=Pharmakode Agent
-AppVersion=1.1.0
-AppVerName=Pharmakode Agent 1.1.0
+AppVersion=1.2.0
+AppVerName=Pharmakode Agent 1.2.0
 AppPublisher=Pharmakode
-AppPublisherURL=https://pharmakode.web.app
-AppSupportURL=https://pharmakode.web.app/dashboard
-VersionInfoVersion=1.1.0.0
+AppPublisherURL=https://pharmakode.dz
+AppSupportURL=https://pharmakode.dz/dashboard
+VersionInfoVersion=1.2.0.0
 VersionInfoCompany=Pharmakode
 VersionInfoDescription=Assistant d'installation Pharmakode Agent (Notifications WhatsApp)
 VersionInfoProductName=Pharmakode Agent
@@ -36,11 +36,11 @@ CloseApplications=force
 Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 
 [Messages]
-SetupWindowTitle=Installation — Pharmakode Agent 1.1.0
+SetupWindowTitle=Installation — Pharmakode Agent 1.2.0
 WelcomeLabel1=Bienvenue dans l'assistant d'installation de Pharmakode
-WelcomeLabel2=Cet assistant installe Pharmakode Agent (v1.1.0) en service d'arrière-plan Windows sur le poste de votre laboratoire.%n%n• 100 %% local : aucun bilan PDF ne quitte le laboratoire (Loi 18-07).%n• Compatible dossier local et partage réseau (\\SERVEUR\Dossier).%n• Démarrage automatique silencieux avec Windows.%n%nCliquez sur Suivant pour configurer votre laboratoire.
+WelcomeLabel2=Cet assistant installe Pharmakode Agent (v1.2.0) en service d'arrière-plan Windows sur le poste de votre laboratoire.%n%n• 100 %% local : aucun bilan PDF ne quitte le laboratoire (Loi 18-07).%n• Compatible dossier local et partage réseau (\\SERVEUR\Dossier).%n• Démarrage automatique silencieux avec Windows.%n%nCliquez sur Suivant pour configurer votre laboratoire.
 FinishedHeadingLabel=Pharmakode Agent est installé et actif !
-FinishedLabel=L'installation est terminée avec succès.%n%nL'agent Pharmakode fonctionne désormais silencieusement en arrière-plan et démarrera automatiquement à chaque allumage du poste.%n%nSuivez vos notifications en temps réel sur votre Espace Laboratoire :%nhttps://pharmakode.web.app/dashboard
+FinishedLabel=L'installation est terminée avec succès.%n%nL'agent Pharmakode fonctionne désormais silencieusement en arrière-plan et démarrera automatiquement à chaque allumage du poste.%n%nVous pouvez vérifier son état à tout moment via le raccourci « Diagnostiquer Pharmakode » dans le Menu Démarrer.%n%nEspace Laboratoire : https://pharmakode.dz/dashboard
 
 [Files]
 Source: "dist\agent_pharmakode\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -50,6 +50,7 @@ Source: "pharmakode.ico"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: 
 Name: "{code:GetDossierExport}"; Check: IsLocalExportDir
 
 [Icons]
+Name: "{group}\Diagnostiquer Pharmakode"; Filename: "{app}\agent_pharmakode.exe"; Parameters: "--diagnostic"; WorkingDir: "{app}"; IconFilename: "{app}\pharmakode.ico"; Comment: "Vérifier en 3 secondes la connexion et le fonctionnement de Pharmakode"
 Name: "{group}\Ouvrir le dossier Pharmakode"; Filename: "{app}"; IconFilename: "{app}\pharmakode.ico"
 Name: "{group}\Journal d'activité (pharmakode.log)"; Filename: "{app}\pharmakode.log"
 Name: "{group}\Désinstaller Pharmakode Agent"; Filename: "{uninstallexe}"; IconFilename: "{app}\pharmakode.ico"
@@ -57,7 +58,8 @@ Name: "{group}\Désinstaller Pharmakode Agent"; Filename: "{uninstallexe}"; Icon
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""try {{ Add-MpPreference -ExclusionPath '{app}' -ErrorAction SilentlyContinue }} catch {{}}"""; StatusMsg: "Configuration de l'exclusion Windows Defender..."; Flags: runhidden waituntilterminated
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Unregister-ScheduledTask -TaskName 'PharmakodeAgent' -Confirm:$false -ErrorAction SilentlyContinue; $a = New-ScheduledTaskAction -Execute '{app}\agent_pharmakode.exe' -WorkingDirectory '{app}'; $t = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn)); $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest; $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); Register-ScheduledTask -TaskName 'PharmakodeAgent' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; Start-ScheduledTask -TaskName 'PharmakodeAgent'; Start-Sleep -Seconds 2"""; StatusMsg: "Activation et démarrage du service Windows Pharmakode..."; Flags: runhidden waituntilterminated
-Filename: "notepad.exe"; Parameters: """{app}\pharmakode.log"""; Description: "Ouvrir le journal d'activité (pharmakode.log) pour vérifier le démarrage"; Flags: postinstall nowait skipifsilent unchecked
+Filename: "{app}\agent_pharmakode.exe"; Parameters: "--diagnostic"; WorkingDir: "{app}"; Description: "Lancer « Diagnostiquer Pharmakode » pour vérifier la connexion"; Flags: postinstall nowait skipifsilent
+Filename: "notepad.exe"; Parameters: """{app}\pharmakode.log"""; Description: "Ouvrir le journal d'activité (pharmakode.log)"; Flags: postinstall nowait skipifsilent unchecked
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM agent_pharmakode.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillAgent"
@@ -68,6 +70,7 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Com
 Type: files; Name: "{app}\config.ini"
 Type: files; Name: "{app}\config.ini.tmp"
 Type: files; Name: "{app}\sent_history.json*"
+Type: files; Name: "{app}\pending_queue.json*"
 Type: files; Name: "{app}\pharmakode.log*"
 
 [Code]

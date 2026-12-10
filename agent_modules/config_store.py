@@ -18,6 +18,9 @@ def build_config_defaults(base_dir: str) -> dict:
             "url_portail_defaut": "",
             "tels_labo_ignorer": "",
             "anti_doublon_heures": "24",
+            "heures_calmes_actives": "false",
+            "heure_calme_debut": "21:00",
+            "heure_calme_fin": "07:30",
         },
         "EXTRACTION_SIL": {
             "regex_dossier": r"(?:N[\xB0o]?\s*)?(?:Dossier|Demande|R[\xE9e]f|Ref|Bilan|Code|ID)\s*(?:N[\xB0o]\s*)?[:#\xB0-]?\s*([A-Z0-9/_-]{3,})",

@@ -1,0 +1,726 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+import json
+import os
+import subprocess
+import time
+import requests
+
+from agent_modules import AGENT_VERSION
+from agent_modules.config_store import charger_config
+
+
+@dataclass
+class CheckResult:
+    cle: str
+    titre: str
+    statut: str  # "OK", "WARN", "ERROR"
+    resume: str
+    detail: str = ""
+
+
+def masquer_secret(secret: str) -> str:
+    """Masque le jeton API pour qu'une capture d'écran WhatsApp reste 100 % sûre."""
+    s = str(secret or "").strip()
+    if not s:
+        return "(absent)"
+    if len(s) <= 8:
+        return "••••" + s[-2:]
+    return f"{s[:4]}••••{s[-4:]}"
+
+
+def _verifier_config(config_path: str, base_dir: str) -> tuple[CheckResult, object]:
+    if not os.path.exists(config_path):
+        return (
+            CheckResult(
+                cle="config",
+                titre="Configuration (config.ini)",
+                statut="ERROR",
+                resume="Fichier config.ini introuvable",
+                detail=f"Attendu dans : {config_path}",
+            ),
+            None,
+        )
+
+    try:
+        cfg = charger_config(config_path, base_dir)
+    except Exception as exc:
+        return (
+            CheckResult(
+                cle="config",
+                titre="Configuration (config.ini)",
+                statut="ERROR",
+                resume="Fichier config.ini illisible",
+                detail=str(exc),
+            ),
+            None,
+        )
+
+    labo_id = cfg["LABORATOIRE"].get("labo_id", "").strip()
+    labo_nom = cfg["LABORATOIRE"].get("labo_nom", "").strip()
+    lambda_url = cfg["API"].get("lambda_url", "").strip()
+    api_secret = cfg["API"].get("api_secret", "").strip()
+
+    problemes = []
+    if not labo_id or labo_id == "A_CONFIGURER":
+        problemes.append("labo_id non configuré (A_CONFIGURER)")
+    if not lambda_url.lower().startswith(("https://", "http://")):
+        problemes.append("lambda_url invalide")
+    if not api_secret or api_secret == "phk_mvp_2026":
+        problemes.append("api_secret manquant ou par défaut")
+
+    detail = f"labo_id : {labo_id or '—'}  |  nom : {labo_nom or 'AUTO'}  |  jeton : {masquer_secret(api_secret)}"
+    if problemes:
+        return (
+            CheckResult(
+                cle="config",
+                titre="Configuration (config.ini)",
+                statut="ERROR",
+                resume=" ; ".join(problemes),
+                detail=detail,
+            ),
+            cfg,
+        )
+
+    return (
+        CheckResult(
+            cle="config",
+            titre="Configuration (config.ini)",
+            statut="OK",
+            resume=f"Valide ({labo_id})",
+            detail=detail,
+        ),
+        cfg,
+    )
+
+
+def _verifier_dossier_sil(config) -> CheckResult:
+    if config is None:
+        return CheckResult(
+            cle="dossier",
+            titre="Dossier d'export SIL",
+            statut="ERROR",
+            resume="Non vérifié (config.ini invalide)",
+        )
+
+    dossier = config["LABORATOIRE"].get("dossier_export", "").strip()
+    type_chemin = "Réseau UNC" if dossier.startswith(("\\\\", "//")) else "Local"
+    if not dossier:
+        return CheckResult(
+            cle="dossier",
+            titre="Dossier d'export SIL",
+            statut="ERROR",
+            resume="Chemin dossier_export vide dans config.ini",
+        )
+
+    if not os.path.isdir(dossier):
+        return CheckResult(
+            cle="dossier",
+            titre="Dossier d'export SIL",
+            statut="ERROR",
+            resume=f"Inaccessible ({type_chemin})",
+            detail=f"Chemin : {dossier} — vérifiez que le dossier ou partage réseau existe.",
+        )
+
+    nb_pdf = 0
+    dernier_mtime = 0.0
+    try:
+        pile = [dossier]
+        dossiers_scannes = 0
+        while pile and dossiers_scannes < 200:
+            courant = pile.pop()
+            dossiers_scannes += 1
+            with os.scandir(courant) as entries:
+                for ent in entries:
+                    try:
+                        if ent.is_dir(follow_symlinks=False):
+                            pile.append(ent.path)
+                        elif ent.is_file(follow_symlinks=False) and ent.name.lower().endswith(".pdf"):
+                            nb_pdf += 1
+                            mt = ent.stat(follow_symlinks=False).st_mtime
+                            if mt > dernier_mtime:
+                                dernier_mtime = mt
+                    except OSError:
+                        continue
+    except OSError as exc:
+        return CheckResult(
+            cle="dossier",
+            titre="Dossier d'export SIL",
+            statut="ERROR",
+            resume="Accès refusé en lecture",
+            detail=f"{dossier} ({exc})",
+        )
+
+    dernier_txt = (
+        datetime.fromtimestamp(dernier_mtime).strftime("%d/%m/%Y %H:%M")
+        if dernier_mtime > 0
+        else "aucun PDF détecté"
+    )
+    return CheckResult(
+        cle="dossier",
+        titre="Dossier d'export SIL",
+        statut="OK",
+        resume=f"Accessible ({type_chemin}) · {nb_pdf} PDF",
+        detail=f"Chemin : {dossier}  |  Dernier PDF : {dernier_txt}",
+    )
+
+
+def _verifier_connexion_aws(config, session=None) -> CheckResult:
+    if config is None:
+        return CheckResult(
+            cle="aws",
+            titre="Connexion AWS & Jeton",
+            statut="ERROR",
+            resume="Non vérifié (config.ini invalide)",
+        )
+
+    lambda_url = config["API"].get("lambda_url", "").strip()
+    api_secret = config["API"].get("api_secret", "").strip()
+    labo_id = config["LABORATOIRE"].get("labo_id", "").strip()
+    dossier = config["LABORATOIRE"].get("dossier_export", "").strip()
+
+    if not labo_id or labo_id == "A_CONFIGURER" or not lambda_url.lower().startswith(("https://", "http://")):
+        return CheckResult(
+            cle="aws",
+            titre="Connexion AWS & Jeton",
+            statut="ERROR",
+            resume="Identifiant ou URL AWS manquant",
+        )
+
+    http = session if session is not None else requests
+    t0 = time.monotonic()
+    try:
+        resp = http.post(
+            lambda_url,
+            json={
+                "action": "heartbeat",
+                "labo_id": labo_id,
+                "agent_version": AGENT_VERSION,
+                "dossier_export": dossier,
+            },
+            headers={"x-api-key": api_secret, "x-api-secret": api_secret},
+            timeout=(4, 7),
+        )
+        latence_ms = int((time.monotonic() - t0) * 1000)
+    except requests.Timeout:
+        return CheckResult(
+            cle="aws",
+            titre="Connexion AWS & Jeton",
+            statut="ERROR",
+            resume="Délai dépassé (Timeout)",
+            detail="Vérifiez la connexion Internet ou le pare-feu du laboratoire.",
+        )
+    except requests.RequestException as exc:
+        return CheckResult(
+            cle="aws",
+            titre="Connexion AWS & Jeton",
+            statut="ERROR",
+            resume="Serveur Pharmakode injoignable",
+            detail=f"Erreur réseau : {type(exc).__name__}",
+        )
+
+    if 200 <= resp.status_code < 300:
+        qh_info = ""
+        try:
+            data = resp.json()
+            qh = data.get("quiet_hours") if isinstance(data, dict) else None
+            if isinstance(qh, dict) and qh.get("actif"):
+                qh_info = f"  |  Heures calmes : {qh.get('debut', '21:00')}–{qh.get('fin', '07:30')}"
+        except Exception:
+            pass
+        return CheckResult(
+            cle="aws",
+            titre="Connexion AWS & Jeton",
+            statut="OK",
+            resume=f"Connecté · Jeton accepté ({latence_ms} ms)",
+            detail=f"Serveur eu-north-1 opérationnel{qh_info}",
+        )
+
+    if resp.status_code == 401:
+        return CheckResult(
+            cle="aws",
+            titre="Connexion AWS & Jeton",
+            statut="ERROR",
+            resume="Jeton API invalide (HTTP 401)",
+            detail="Téléchargez le config.ini à jour depuis la console Super-Admin.",
+        )
+    if resp.status_code == 403:
+        return CheckResult(
+            cle="aws",
+            titre="Connexion AWS & Jeton",
+            statut="ERROR",
+            resume="Laboratoire introuvable ou suspendu (HTTP 403)",
+            detail=f"Vérifiez labo_id='{labo_id}' et le statut du compte.",
+        )
+
+    return CheckResult(
+        cle="aws",
+        titre="Connexion AWS & Jeton",
+        statut="ERROR",
+        resume=f"Erreur serveur AWS (HTTP {resp.status_code})",
+        detail=str(resp.text or "")[:160],
+    )
+
+
+def _run_hidden_cmd(args: list[str]) -> tuple[int, str]:
+    kwargs = {
+        "capture_output": True,
+        "text": True,
+        "timeout": 5,
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    proc = subprocess.run(args, **kwargs)
+    return proc.returncode, (proc.stdout or "") + "\n" + (proc.stderr or "")
+
+
+def _verifier_tache_windows(cmd_runner=None) -> CheckResult:
+    if os.name != "nt" and cmd_runner is None:
+        return CheckResult(
+            cle="service",
+            titre="Service Windows (PharmakodeAgent)",
+            statut="WARN",
+            resume="Vérification réservée à Windows",
+            detail="Exécuté hors environnement Windows.",
+        )
+
+    runner = cmd_runner if cmd_runner is not None else _run_hidden_cmd
+    task_found = False
+    task_running = False
+    proc_running = False
+    status_line = ""
+
+    try:
+        rc, out = runner(["schtasks", "/Query", "/TN", "PharmakodeAgent", "/FO", "LIST", "/V"])
+        if rc == 0:
+            task_found = True
+            low = out.lower()
+            if "running" in low or "en cours" in low:
+                task_running = True
+            for line in out.splitlines():
+                if any(k in line.lower() for k in ("status:", "statut:", "état:", "etat:")):
+                    status_line = line.strip()
+                    break
+    except Exception:
+        pass
+
+    try:
+        rc_p, out_p = runner(["tasklist", "/FI", "IMAGENAME eq agent_pharmakode.exe", "/NH"])
+        if rc_p == 0 and "agent_pharmakode.exe" in out_p.lower():
+            # Compter les processus : en mode --diagnostic, 1 = seulement le diagnostic, >= 2 = service actif + diagnostic
+            lignes_proc = [l for l in out_p.splitlines() if "agent_pharmakode.exe" in l.lower()]
+            proc_running = len(lignes_proc) >= 2 or task_running
+    except Exception:
+        pass
+
+    if not task_found:
+        return CheckResult(
+            cle="service",
+            titre="Service Windows (PharmakodeAgent)",
+            statut="ERROR",
+            resume="Tâche planifiée absente",
+            detail="Relancez Setup_Pharmakode.exe en administrateur pour réinstaller le service.",
+        )
+
+    if task_running or proc_running:
+        return CheckResult(
+            cle="service",
+            titre="Service Windows (PharmakodeAgent)",
+            statut="OK",
+            resume="Actif en arrière-plan (SYSTEM)",
+            detail=status_line or "Démarrage automatique Windows configuré.",
+        )
+
+    return CheckResult(
+        cle="service",
+        titre="Service Windows (PharmakodeAgent)",
+        statut="WARN",
+        resume="Tâche installée mais arrêtée",
+        detail=status_line or "Redémarrez le poste ou lancez la tâche PharmakodeAgent.",
+    )
+
+
+def _verifier_file_et_historique(history_path: str, queue_path: str) -> CheckResult:
+    nb_hist = 0
+    if os.path.exists(history_path):
+        try:
+            with open(history_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    nb_hist = len(data)
+        except Exception:
+            pass
+
+    nb_queue = 0
+    if os.path.exists(queue_path):
+        try:
+            with open(queue_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    nb_queue = len(data)
+        except Exception:
+            pass
+
+    if nb_queue > 0:
+        return CheckResult(
+            cle="local",
+            titre="Historique & File nocturne (Local)",
+            statut="OK",
+            resume=f"{nb_hist} envoi(s) récent(s) · {nb_queue} en attente matinale",
+            detail="Stockage 100 % local sur ce poste (conforme Loi 18-07).",
+        )
+
+    return CheckResult(
+        cle="local",
+        titre="Historique & File nocturne (Local)",
+        statut="OK",
+        resume=f"{nb_hist} envoi(s) en mémoire · File vide",
+        detail="Stockage 100 % local sur ce poste (conforme Loi 18-07).",
+    )
+
+
+def lire_dernieres_lignes_log(log_path: str, max_lignes: int = 4) -> list[str]:
+    if not os.path.exists(log_path):
+        return ["(Aucun journal pharmakode.log trouvé)"]
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+            lignes = [l.strip() for l in f.readlines() if l.strip()]
+        return lignes[-max_lignes:] if lignes else ["(Journal vide)"]
+    except OSError as exc:
+        return [f"(Impossible de lire le journal : {exc})"]
+
+
+def executer_diagnostic(
+    config_path: str,
+    base_dir: str,
+    history_path: str,
+    queue_path: str,
+    log_path: str,
+    session=None,
+    cmd_runner=None,
+) -> dict:
+    """Exécute l'ensemble des vérifications terrain et retourne un rapport structuré."""
+    horodatage = datetime.now().strftime("%d/%m/%Y à %H:%M:%S")
+    res_cfg, cfg = _verifier_config(config_path, base_dir)
+    res_dir = _verifier_dossier_sil(cfg)
+    res_aws = _verifier_connexion_aws(cfg, session=session)
+    res_svc = _verifier_tache_windows(cmd_runner=cmd_runner)
+    res_loc = _verifier_file_et_historique(history_path, queue_path)
+    logs = lire_dernieres_lignes_log(log_path, max_lignes=4)
+
+    checks = [res_cfg, res_dir, res_aws, res_svc, res_loc]
+    if any(c.statut == "ERROR" for c in checks):
+        statut_global = "ERROR"
+        resume_global = "Anomalie détectée — envoyez cette capture au support Pharmakode"
+    elif any(c.statut == "WARN" for c in checks):
+        statut_global = "WARN"
+        resume_global = "Attention requise sur un point"
+    else:
+        statut_global = "OK"
+        resume_global = "Tous les systèmes Pharmakode fonctionnent normalement"
+
+    return {
+        "version": AGENT_VERSION,
+        "horodatage": horodatage,
+        "statut_global": statut_global,
+        "resume_global": resume_global,
+        "checks": checks,
+        "logs": logs,
+    }
+
+
+def formater_rapport_texte(rapport: dict) -> str:
+    """Formate le rapport en texte brut propre (copie presse-papiers ou MessageBox de repli)."""
+    lignes = [
+        f"PHARMAKODE AGENT v{rapport['version']} — DIAGNOSTIC ({rapport['horodatage']})",
+        f"ÉTAT GLOBAL : {rapport['statut_global']} — {rapport['resume_global']}",
+        "-" * 58,
+    ]
+    for c in rapport["checks"]:
+        lignes.append(f"[{c.statut:<5}] {c.titre} : {c.resume}")
+        if c.detail:
+            lignes.append(f"        {c.detail}")
+    lignes.append("-" * 58)
+    lignes.append("Dernières lignes du journal (pharmakode.log) :")
+    for log_line in rapport["logs"]:
+        lignes.append(f"  {log_line[:110]}")
+    return "\n".join(lignes)
+
+
+def _afficher_fenetre_tkinter(
+    config_path: str,
+    base_dir: str,
+    history_path: str,
+    queue_path: str,
+    log_path: str,
+    icon_path: str = "",
+) -> bool:
+    try:
+        import tkinter as tk
+    except Exception:
+        return False
+
+    BG = "#F5F4F0"
+    HEADER_BG = "#262833"
+    CARD_BG = "#FFFFFF"
+    BORDER = "#DCE1DC"
+    INK = "#141B24"
+    MUTED = "#4B5563"
+    MINT = "#39E991"
+    EMERALD = "#0D8A72"
+    COLORS = {
+        "OK": ("#0D8A72", "#E6F5F0", "OK"),
+        "WARN": ("#B45309", "#FEF3C7", "ATTENTION"),
+        "ERROR": ("#B91C1C", "#FEE2E2", "ERREUR"),
+    }
+
+    root = tk.Tk()
+    root.title(f"Diagnostiquer Pharmakode — v{AGENT_VERSION}")
+    root.configure(bg=BG)
+    root.geometry("680x580")
+    root.minsize(620, 520)
+
+    if icon_path and os.path.exists(icon_path):
+        try:
+            root.iconbitmap(icon_path)
+        except Exception:
+            pass
+
+    # En-tête de marque Pharmakode
+    header = tk.Frame(root, bg=HEADER_BG, padx=20, pady=14)
+    header.pack(fill="x")
+    tk.Label(
+        header,
+        text="</> pharmakode",
+        font=("Segoe UI", 14, "bold"),
+        fg=MINT,
+        bg=HEADER_BG,
+    ).pack(side="left")
+    lbl_meta = tk.Label(
+        header,
+        text=f"Diagnostic Agent v{AGENT_VERSION}",
+        font=("Segoe UI", 10),
+        fg="#D1D5DB",
+        bg=HEADER_BG,
+    )
+    lbl_meta.pack(side="right")
+
+    # Bandeau de statut global
+    banner = tk.Frame(root, bg=CARD_BG, padx=20, pady=12, highlightbackground=BORDER, highlightthickness=1)
+    banner.pack(fill="x", padx=18, pady=(14, 10))
+    lbl_global = tk.Label(
+        banner,
+        text="Vérification en cours…",
+        font=("Segoe UI", 11, "bold"),
+        fg=INK,
+        bg=CARD_BG,
+        anchor="w",
+    )
+    lbl_global.pack(fill="x")
+
+    # Conteneur des 5 contrôles
+    checks_frame = tk.Frame(root, bg=BG)
+    checks_frame.pack(fill="both", expand=True, padx=18)
+
+    # Zone dernières lignes de log
+    log_frame = tk.Frame(root, bg=CARD_BG, padx=14, pady=10, highlightbackground=BORDER, highlightthickness=1)
+    log_frame.pack(fill="x", padx=18, pady=(8, 12))
+    tk.Label(
+        log_frame,
+        text="DERNIÈRE ACTIVITÉ (pharmakode.log)",
+        font=("Segoe UI", 8, "bold"),
+        fg=MUTED,
+        bg=CARD_BG,
+        anchor="w",
+    ).pack(fill="x")
+    lbl_logs = tk.Label(
+        log_frame,
+        text="",
+        font=("Consolas", 8),
+        fg=INK,
+        bg=CARD_BG,
+        justify="left",
+        anchor="w",
+    )
+    lbl_logs.pack(fill="x", pady=(4, 0))
+
+    # Barre d'actions en bas
+    footer = tk.Frame(root, bg=BG, padx=18, pady=12)
+    footer.pack(fill="x")
+    lbl_copied = tk.Label(footer, text="", font=("Segoe UI", 9, "italic"), fg=EMERALD, bg=BG)
+    lbl_copied.pack(side="left")
+
+    state = {"rapport": None}
+
+    def copier_rapport():
+        if not state["rapport"]:
+            return
+        texte = formater_rapport_texte(state["rapport"])
+        root.clipboard_clear()
+        root.clipboard_append(texte)
+        root.update()
+        lbl_copied.config(text="Rapport copié dans le presse-papiers ✓")
+
+    def lancer_checks():
+        lbl_global.config(text="Vérification en cours…", fg=MUTED)
+        lbl_copied.config(text="")
+        root.update_idletasks()
+
+        rapport = executer_diagnostic(
+            config_path=config_path,
+            base_dir=base_dir,
+            history_path=history_path,
+            queue_path=queue_path,
+            log_path=log_path,
+        )
+        state["rapport"] = rapport
+        lbl_meta.config(text=f"Agent v{rapport['version']}  ·  {rapport['horodatage']}")
+
+        fg_g, _, tag_g = COLORS.get(rapport["statut_global"], (INK, CARD_BG, "INFO"))
+        lbl_global.config(text=f"[{tag_g}]  {rapport['resume_global']}", fg=fg_g)
+
+        for w in checks_frame.winfo_children():
+            w.destroy()
+
+        for c in rapport["checks"]:
+            fg_c, bg_c, label_c = COLORS.get(c.statut, (INK, "#F3F4F6", c.statut))
+            row = tk.Frame(
+                checks_frame,
+                bg=CARD_BG,
+                padx=14,
+                pady=8,
+                highlightbackground=BORDER,
+                highlightthickness=1,
+            )
+            row.pack(fill="x", pady=3)
+
+            top = tk.Frame(row, bg=CARD_BG)
+            top.pack(fill="x")
+            tk.Label(
+                top,
+                text=f" {label_c} ",
+                font=("Segoe UI", 8, "bold"),
+                fg=fg_c,
+                bg=bg_c,
+                padx=6,
+                pady=1,
+            ).pack(side="left")
+            tk.Label(
+                top,
+                text=c.titre,
+                font=("Segoe UI", 9, "bold"),
+                fg=INK,
+                bg=CARD_BG,
+                padx=8,
+            ).pack(side="left")
+            tk.Label(
+                top,
+                text=c.resume,
+                font=("Segoe UI", 9, "bold"),
+                fg=fg_c,
+                bg=CARD_BG,
+            ).pack(side="right")
+
+            if c.detail:
+                tk.Label(
+                    row,
+                    text=c.detail,
+                    font=("Segoe UI", 8),
+                    fg=MUTED,
+                    bg=CARD_BG,
+                    anchor="w",
+                    justify="left",
+                    wraplength=610,
+                ).pack(fill="x", pady=(3, 0))
+
+        lbl_logs.config(text="\n".join(line[:105] for line in rapport["logs"]))
+
+    tk.Button(
+        footer,
+        text="Fermer",
+        command=root.destroy,
+        font=("Segoe UI", 9),
+        fg=INK,
+        bg=CARD_BG,
+        relief="solid",
+        bd=1,
+        padx=14,
+        pady=5,
+        cursor="hand2",
+    ).pack(side="right")
+
+    tk.Button(
+        footer,
+        text="Relancer",
+        command=lancer_checks,
+        font=("Segoe UI", 9),
+        fg=INK,
+        bg=CARD_BG,
+        relief="solid",
+        bd=1,
+        padx=14,
+        pady=5,
+        cursor="hand2",
+    ).pack(side="right", padx=(0, 8))
+
+    tk.Button(
+        footer,
+        text="Copier le rapport",
+        command=copier_rapport,
+        font=("Segoe UI", 9, "bold"),
+        fg="#FFFFFF",
+        bg=EMERALD,
+        activebackground="#0A6E5B",
+        activeforeground="#FFFFFF",
+        relief="flat",
+        padx=16,
+        pady=6,
+        cursor="hand2",
+    ).pack(side="right", padx=(0, 8))
+
+    root.after(50, lancer_checks)
+    root.mainloop()
+    return True
+
+
+def lancer_interface_diagnostic(
+    config_path: str,
+    base_dir: str,
+    history_path: str,
+    queue_path: str,
+    log_path: str,
+    icon_path: str = "",
+) -> int:
+    """Point d'entrée du mode `--diagnostic` (fenêtre Tkinter, ou repli MessageBoxW / stdout)."""
+    if _afficher_fenetre_tkinter(
+        config_path=config_path,
+        base_dir=base_dir,
+        history_path=history_path,
+        queue_path=queue_path,
+        log_path=log_path,
+        icon_path=icon_path,
+    ):
+        return 0
+
+    rapport = executer_diagnostic(
+        config_path=config_path,
+        base_dir=base_dir,
+        history_path=history_path,
+        queue_path=queue_path,
+        log_path=log_path,
+    )
+    texte = formater_rapport_texte(rapport)
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            flags = 0x40 if rapport["statut_global"] == "OK" else 0x30
+            ctypes.windll.user32.MessageBoxW(None, texte, f"Diagnostiquer Pharmakode v{AGENT_VERSION}", flags)
+            return 0
+        except Exception:
+            pass
+    print(texte)
+    return 0 if rapport["statut_global"] == "OK" else 1
