@@ -1,12 +1,12 @@
 [Setup]
 AppId={{8F3A2B1C-4D5E-6F70-8A9B-0C1D2E3F4A5B}
 AppName=Pharmakode Agent
-AppVersion=1.2.1
-AppVerName=Pharmakode Agent 1.2.0
+AppVersion=1.3.0
+AppVerName=Pharmakode Agent 1.3.0
 AppPublisher=Pharmakode
 AppPublisherURL=https://pharmakode.dz
 AppSupportURL=https://pharmakode.dz/dashboard
-VersionInfoVersion=1.2.0.0
+VersionInfoVersion=1.3.0.0
 VersionInfoCompany=Pharmakode
 VersionInfoDescription=Assistant d'installation Pharmakode Agent (Notifications WhatsApp)
 VersionInfoProductName=Pharmakode Agent
@@ -36,9 +36,9 @@ CloseApplications=force
 Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 
 [Messages]
-SetupWindowTitle=Installation — Pharmakode Agent 1.2.0
+SetupWindowTitle=Installation — Pharmakode Agent 1.3.0
 WelcomeLabel1=Bienvenue dans l'assistant d'installation de Pharmakode
-WelcomeLabel2=Cet assistant installe Pharmakode Agent (v1.2.0) en service d'arrière-plan Windows sur le poste de votre laboratoire.%n%n• 100 %% local : aucun bilan PDF ne quitte le laboratoire (Loi 18-07).%n• Compatible dossier local et partage réseau (\\SERVEUR\Dossier).%n• Démarrage automatique silencieux avec Windows.%n%nCliquez sur Suivant pour configurer votre laboratoire.
+WelcomeLabel2=Cet assistant installe Pharmakode Agent (v1.3.0) en service d'arrière-plan Windows sur le poste de votre laboratoire.%n%n• 100 %% local : aucun bilan PDF ne quitte le laboratoire (Loi 18-07).%n• Compatible dossier local, partage réseau (\\SERVEUR\Dossier) et extension Chrome/Edge SIL.%n• Démarrage automatique silencieux avec Windows.%n%nCliquez sur Suivant pour configurer votre laboratoire.
 FinishedHeadingLabel=Pharmakode Agent est installé et actif !
 FinishedLabel=L'installation est terminée avec succès.%n%nL'agent Pharmakode fonctionne désormais silencieusement en arrière-plan et démarrera automatiquement à chaque allumage du poste.%n%nVous pouvez vérifier son état à tout moment via le raccourci « Diagnostiquer Pharmakode » dans le Menu Démarrer.%n%nEspace Laboratoire : https://pharmakode.dz/dashboard
 
@@ -71,6 +71,7 @@ Type: files; Name: "{app}\config.ini"
 Type: files; Name: "{app}\config.ini.tmp"
 Type: files; Name: "{app}\sent_history.json*"
 Type: files; Name: "{app}\pending_queue.json*"
+Type: files; Name: "{app}\pharmakode_cache.db*"
 Type: files; Name: "{app}\pharmakode.log*"
 
 [Code]
@@ -84,6 +85,10 @@ var
   AntiDoublonValue: String;
   RegexDossierValue: String;
   RegexPatientValue: String;
+  PontEnabledValue: String;
+  PontHostValue: String;
+  PontPortValue: String;
+  PontLocalKeyValue: String;
 
 procedure LoadConfigFromIni(const IniPath: String);
 var
@@ -123,6 +128,10 @@ begin
   AntiDoublonValue := Trim(GetIniString('LABORATOIRE', 'anti_doublon_heures', '24', EffectiveIni));
   RegexDossierValue := GetIniString('EXTRACTION_SIL', 'regex_dossier', '(?:N[\xB0o]?\s*)?(?:Dossier|Demande|R[\xE9e]f|Ref|Bilan|Code|ID)\s*(?:N[\xB0o]\s*)?[:#\xB0-]?\s*([A-Z0-9/_-]{3,})', EffectiveIni);
   RegexPatientValue := GetIniString('EXTRACTION_SIL', 'regex_patient', '(?:Patient|Nom\s*(?:&|et)?\s*Pr[\xE9e]nom|Nom|B[\xE9e]n[\xE9e]ficiaire)\s*[:#-]?\s*([A-Za-z\xC0-\xFF.''-]+(?:[^\S\r\n]+[A-Za-z\xC0-\xFF.''-]+)*)', EffectiveIni);
+  PontEnabledValue := Trim(GetIniString('PONT_LOCAL', 'enabled', 'true', EffectiveIni));
+  PontHostValue := Trim(GetIniString('PONT_LOCAL', 'host', '127.0.0.1', EffectiveIni));
+  PontPortValue := Trim(GetIniString('PONT_LOCAL', 'port', '17420', EffectiveIni));
+  PontLocalKeyValue := Trim(GetIniString('PONT_LOCAL', 'local_key', '', EffectiveIni));
 end;
 
 procedure OnImportConfigClick(Sender: TObject);
@@ -343,7 +352,7 @@ begin
   if LaboNomVal = '' then
     LaboNomVal := 'AUTO';
 
-  SetArrayLength(Lines, 16);
+  SetArrayLength(Lines, 22);
   Lines[0] := '[API]';
   Lines[1] := 'lambda_url = ' + LambdaUrlValue;
   Lines[2] := 'api_secret = ' + Trim(LaboPage.Values[2]);
@@ -360,6 +369,12 @@ begin
   Lines[13] := 'regex_dossier = ' + RegexDossierValue;
   Lines[14] := 'regex_patient = ' + RegexPatientValue;
   Lines[15] := '';
+  Lines[16] := '[PONT_LOCAL]';
+  Lines[17] := 'enabled = ' + PontEnabledValue;
+  Lines[18] := 'host = ' + PontHostValue;
+  Lines[19] := 'port = ' + PontPortValue;
+  Lines[20] := 'local_key = ' + PontLocalKeyValue;
+  Lines[21] := '';
 
   // Écrit en UTF-8 sans BOM AVANT l'exécution de [Run] (compatible toutes versions Inno Setup 6.x)
   SaveStringsToUTF8File(TargetIni, Lines, False);

@@ -9,7 +9,9 @@ import time
 import requests
 
 from agent_modules import AGENT_VERSION
-from agent_modules.config_store import charger_config
+from agent_modules.config_store import assurer_cle_locale, charger_config
+from agent_modules.contacts_cache import ContactsCache
+from agent_modules.local_bridge import DEFAULT_BRIDGE_HOST, DEFAULT_BRIDGE_PORT
 
 
 @dataclass
@@ -382,6 +384,89 @@ def _verifier_file_et_historique(history_path: str, queue_path: str) -> CheckRes
     )
 
 
+def _verifier_pont_local(
+    config, base_dir: str, config_path: str, session=None
+) -> tuple[CheckResult, str]:
+    """Vérifie la configuration du pont HTTP local et du cache SQLite (extension Chrome/Edge)."""
+    if config is None:
+        return (
+            CheckResult(
+                cle="pont_local",
+                titre="Pont Extension Chrome (Local)",
+                statut="OK",
+                resume="Non configuré (config.ini absent)",
+            ),
+            "",
+        )
+
+    pont = config["PONT_LOCAL"] if config.has_section("PONT_LOCAL") else {}
+    enabled = str(pont.get("enabled", "true")).strip().lower() not in ("0", "false", "no", "non", "off")
+    host = str(pont.get("host", DEFAULT_BRIDGE_HOST)).strip() or DEFAULT_BRIDGE_HOST
+    port = str(pont.get("port", DEFAULT_BRIDGE_PORT)).strip() or str(DEFAULT_BRIDGE_PORT)
+    display_host = "127.0.0.1" if host == "0.0.0.0" else host
+    url_base = f"http://{display_host}:{port}"
+
+    if not enabled:
+        return (
+            CheckResult(
+                cle="pont_local",
+                titre="Pont Extension Chrome (Local)",
+                statut="OK",
+                resume="Désactivé dans config.ini",
+                detail="Activez [PONT_LOCAL] enabled = true pour utiliser l'extension Chrome/Edge.",
+            ),
+            "",
+        )
+
+    local_key = ""
+    try:
+        local_key = assurer_cle_locale(config, config_path)
+    except Exception:
+        local_key = str(pont.get("local_key", "")).strip()
+
+    nb_contacts = 0
+    cache_path = os.path.join(base_dir, "pharmakode_cache.db")
+    if os.path.exists(cache_path):
+        try:
+            cache = ContactsCache(cache_path)
+            try:
+                nb_contacts = cache.count_contacts()
+            finally:
+                cache.close()
+        except Exception:
+            pass
+
+    pont_en_ligne = False
+    # Vérification réseau locale uniquement en exécution réelle (pas lors d'un mock de session unitaire)
+    if session is None and local_key:
+        try:
+            r = requests.get(
+                f"{url_base}/local/health",
+                headers={"X-Pharmakode-Local-Key": local_key},
+                timeout=(1, 1.5),
+            )
+            if r.status_code == 200:
+                pont_en_ligne = True
+                data = r.json()
+                if isinstance(data, dict) and isinstance(data.get("cached_contacts_count"), int):
+                    nb_contacts = data["cached_contacts_count"]
+        except Exception:
+            pass
+
+    etat_txt = "En ligne" if pont_en_ligne else "Prêt"
+    mode_txt = "Multi-PC LAN (0.0.0.0)" if host == "0.0.0.0" else "Mono-PC local"
+    return (
+        CheckResult(
+            cle="pont_local",
+            titre="Pont Extension Chrome (Local)",
+            statut="OK",
+            resume=f"{etat_txt} ({url_base}) · {nb_contacts} contact(s)",
+            detail=f"Mode : {mode_txt}  |  Clé locale : {masquer_secret(local_key)}  (100 % local, Loi 18-07)",
+        ),
+        local_key,
+    )
+
+
 def lire_dernieres_lignes_log(log_path: str, max_lignes: int = 4) -> list[str]:
     if not os.path.exists(log_path):
         return ["(Aucun journal pharmakode.log trouvé)"]
@@ -409,9 +494,10 @@ def executer_diagnostic(
     res_aws = _verifier_connexion_aws(cfg, session=session)
     res_svc = _verifier_tache_windows(cmd_runner=cmd_runner)
     res_loc = _verifier_file_et_historique(history_path, queue_path)
+    res_pont, local_key_plain = _verifier_pont_local(cfg, base_dir, config_path, session=session)
     logs = lire_dernieres_lignes_log(log_path, max_lignes=4)
 
-    checks = [res_cfg, res_dir, res_aws, res_svc, res_loc]
+    checks = [res_cfg, res_dir, res_aws, res_svc, res_loc, res_pont]
     if any(c.statut == "ERROR" for c in checks):
         statut_global = "ERROR"
         resume_global = "Anomalie détectée — envoyez cette capture au support Pharmakode"
@@ -429,6 +515,7 @@ def executer_diagnostic(
         "resume_global": resume_global,
         "checks": checks,
         "logs": logs,
+        "pont_local_key": local_key_plain,
     }
 
 
@@ -480,8 +567,8 @@ def _afficher_fenetre_tkinter(
     root = tk.Tk()
     root.title(f"Diagnostiquer Pharmakode — v{AGENT_VERSION}")
     root.configure(bg=BG)
-    root.geometry("680x580")
-    root.minsize(620, 520)
+    root.geometry("700x640")
+    root.minsize(640, 580)
 
     if icon_path and os.path.exists(icon_path):
         try:
@@ -563,6 +650,18 @@ def _afficher_fenetre_tkinter(
         root.clipboard_append(texte)
         root.update()
         lbl_copied.config(text="Rapport copié dans le presse-papiers ✓")
+
+    def copier_cle_locale():
+        if not state["rapport"]:
+            return
+        cle = state["rapport"].get("pont_local_key") or ""
+        if not cle:
+            lbl_copied.config(text="Aucune clé locale active dans config.ini")
+            return
+        root.clipboard_clear()
+        root.clipboard_append(cle)
+        root.update()
+        lbl_copied.config(text="Clé extension Chrome copiée (X-Pharmakode-Local-Key) ✓")
 
     def lancer_checks():
         lbl_global.config(text="Vérification en cours…", fg=MUTED)
@@ -662,6 +761,20 @@ def _afficher_fenetre_tkinter(
         relief="solid",
         bd=1,
         padx=14,
+        pady=5,
+        cursor="hand2",
+    ).pack(side="right", padx=(0, 8))
+
+    tk.Button(
+        footer,
+        text="Copier clé extension",
+        command=copier_cle_locale,
+        font=("Segoe UI", 9),
+        fg=EMERALD,
+        bg=CARD_BG,
+        relief="solid",
+        bd=1,
+        padx=12,
         pady=5,
         cursor="hand2",
     ).pack(side="right", padx=(0, 8))

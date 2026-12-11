@@ -1,6 +1,7 @@
 import configparser
 import json
 import os
+import secrets
 import time
 
 
@@ -28,6 +29,12 @@ def build_config_defaults(base_dir: str) -> dict:
             "regex_dossier": r"(?:N[\xB0o]?\s*)?(?:Dossier|Demande|R[\xE9e]f|Ref|Bilan|Code|ID)\s*(?:N[\xB0o]\s*)?[:#\xB0-]?\s*([A-Z0-9/_-]{3,})",
             "regex_patient": r"(?:Patient|Nom\s*(?:&|et)?\s*Pr[\xE9e]nom|Nom|B[\xE9e]n[\xE9e]ficiaire)\s*[:#-]?\s*([A-Za-z\xC0-\xFF.'-]+(?:[^\S\r\n]+[A-Za-z\xC0-\xFF.'-]+)*)",
         },
+        "PONT_LOCAL": {
+            "enabled": "true",
+            "host": "127.0.0.1",
+            "port": "17420",
+            "local_key": "",
+        },
     }
 
 
@@ -43,15 +50,35 @@ def sauvegarder_config(config: configparser.ConfigParser, config_path: str, logg
             logger.warning(f"Impossible de mettre à jour config.ini : {exc}")
 
 
+def assurer_cle_locale(config: configparser.ConfigParser, config_path: str | None = None, logger=None) -> str:
+    """Garantit la présence d'une clé locale forte X-Pharmakode-Local-Key dans [PONT_LOCAL]."""
+    if "PONT_LOCAL" not in config:
+        config["PONT_LOCAL"] = {
+            "enabled": "true",
+            "host": "127.0.0.1",
+            "port": "17420",
+            "local_key": "",
+        }
+    cle = config["PONT_LOCAL"].get("local_key", "").strip()
+    if not cle:
+        cle = f"phk_loc_{secrets.token_hex(16)}"
+        config["PONT_LOCAL"]["local_key"] = cle
+        if config_path:
+            sauvegarder_config(config, config_path, logger=logger)
+    return cle
+
+
 def charger_config(config_path: str, base_dir: str, logger=None) -> configparser.ConfigParser:
     """Charge config.ini avec repli automatique sur les valeurs par défaut (sans KeyError)."""
     config = configparser.ConfigParser(interpolation=None)
     config.read_dict(build_config_defaults(base_dir))
 
     if not os.path.exists(config_path):
+        assurer_cle_locale(config, config_path=None, logger=logger)
         sauvegarder_config(config, config_path, logger=logger)
     else:
         config.read(config_path, encoding="utf-8-sig")
+        assurer_cle_locale(config, config_path=config_path, logger=logger)
 
     return config
 

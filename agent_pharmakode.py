@@ -3,6 +3,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 import sys
+import threading
 import time
 import requests
 
@@ -22,9 +23,20 @@ if BASE_DIR not in sys.path:
 from agent_modules import AGENT_VERSION
 from agent_modules.config_store import (
     GestionnaireAntiDoublon,
+    assurer_cle_locale,
     build_config_defaults,
     charger_config as _charger_config,
     sauvegarder_config as _sauvegarder_config,
+)
+from agent_modules.contacts_cache import (
+    ContactsCache,
+    formater_prenom_affichage,
+    telephone_vers_meta_digits,
+)
+from agent_modules.local_bridge import (
+    DEFAULT_BRIDGE_HOST,
+    DEFAULT_BRIDGE_PORT,
+    LocalBridgeServer,
 )
 from agent_modules.pdf_extractor import (
     DOMAINES_URL_IGNORES,
@@ -33,6 +45,7 @@ from agent_modules.pdf_extractor import (
     MOTIF_NETTOYAGE_LABO,
     MOTIF_URL,
     MOTS_CLES_PATIENT,
+    analyser_pdf_enrichi as _analyser_pdf_enrichi,
     analyser_pdf_local as _analyser_pdf_local,
     attendre_stabilite_pdf as _attendre_stabilite_pdf,
     decoder_qr_depuis_pages,
@@ -58,8 +71,11 @@ from agent_modules.quiet_hours import FileAttenteNocturne, ReglagesHeuresCalmes
 CONFIG_PATH = os.path.join(BASE_DIR, "config.ini")
 HISTORY_PATH = os.path.join(BASE_DIR, "sent_history.json")
 QUEUE_PATH = os.path.join(BASE_DIR, "pending_queue.json")
+CACHE_DB_PATH = os.path.join(BASE_DIR, "pharmakode_cache.db")
 LOG_PATH = os.path.join(BASE_DIR, "pharmakode.log")
 ICON_PATH = os.path.join(BASE_DIR, "pharmakode.ico")
+
+_DISPATCH_LOCK = threading.Lock()
 
 AWS_TIMEOUT = (5, 15)
 MAX_RETRIES_AWS = 3
@@ -106,6 +122,12 @@ def attendre_stabilite_pdf(chemin_pdf, max_attente=15.0, intervalle=0.4):
 
 def analyser_pdf_local(chemin_pdf, config, ocr_fn=None):
     return _analyser_pdf_local(
+        chemin_pdf, config, config_path=CONFIG_PATH, logger=logger, ocr_fn=ocr_fn
+    )
+
+
+def analyser_pdf_enrichi(chemin_pdf, config, ocr_fn=None):
+    return _analyser_pdf_enrichi(
         chemin_pdf, config, config_path=CONFIG_PATH, logger=logger, ocr_fn=ocr_fn
     )
 
@@ -252,6 +274,124 @@ def envoyer_heartbeat(session, config, heures_calmes=None) -> bool:
     return False
 
 
+def dispatcher_notification(
+    tel: str,
+    prenom: str,
+    dossier: str,
+    url_portail: str,
+    config,
+    anti_doublon,
+    session,
+    contacts_cache: ContactsCache | None = None,
+    idp: str = "",
+    nip: str = "",
+    canal: str = "pdf",
+    file_attente=None,
+    heures_calmes=None,
+    maintenant=None,
+) -> str:
+    """
+    Point unique d'envoi vers AWS Lambda (partagé par le pipeline PDF et le pont extension Chrome).
+    Garantit l'anti-doublon atomique multi-canaux (sent_notifications + sent_history.json)
+    et le respect des heures calmes sans jamais consommer de crédit en double.
+    Retourne : 'OK', 'DUPLICATE', 'QUEUED', 'CONFIG_INCOMPLETE', 'PERMANENT_ERROR' ou 'TRANSIENT_ERROR'.
+    """
+    labo_cfg = config["LABORATOIRE"]
+    tel_meta = telephone_vers_meta_digits(tel) or str(tel or "").strip()
+    if not tel_meta:
+        return "PERMANENT_ERROR"
+
+    dossier_clean = str(dossier or idp or nip or "BILAN").strip() or "BILAN"
+    prenom_clean = str(prenom or "Patient").strip() or "Patient"
+
+    url_finale = str(url_portail or "").strip()
+    if not url_finale:
+        url_defaut = labo_cfg.get("url_portail_defaut", "").strip()
+        if url_defaut:
+            url_finale = f"{url_defaut.rstrip('/')}/r/{dossier_clean}"
+        else:
+            url_finale = "Disponible à l'accueil du laboratoire"
+
+    cle_dedup = f"{tel_meta}_{dossier_clean}"
+    cles_sqlite = (
+        contacts_cache.construire_cles_dedup(idp=idp, nip=nip, dossier_ref=dossier_clean)
+        if contacts_cache is not None
+        else []
+    )
+    date_jour = maintenant.strftime("%Y-%m-%d") if maintenant is not None else None
+
+    with _DISPATCH_LOCK:
+        if anti_doublon.est_doublon(cle_dedup):
+            logger.info(
+                f"Doublon bloqué (fenêtre anti-doublon) | canal={canal} | cle={cle_dedup}"
+            )
+            return "DUPLICATE"
+
+        if contacts_cache is not None and cles_sqlite:
+            if not contacts_cache.reserver_envoi_unique(
+                cles_sqlite, canal=canal, date_jour=date_jour
+            ):
+                logger.info(
+                    f"Doublon multi-canal bloqué (SQLite sent_notifications) | canal={canal} | cles={cles_sqlite}"
+                )
+                return "DUPLICATE"
+
+        labo_id = labo_cfg.get("labo_id", "").strip()
+        if not labo_id or labo_id == "A_CONFIGURER":
+            if contacts_cache is not None and cles_sqlite:
+                contacts_cache.annuler_reservation_envoi(cles_sqlite, date_jour=date_jour)
+            logger.warning(
+                "Configuration incomplète (labo_id=A_CONFIGURER) — envoi suspendu. "
+                "Vérifiez C:\\Pharmakode\\config.ini."
+            )
+            return "CONFIG_INCOMPLETE"
+
+        nom_labo_envoi = labo_cfg.get("labo_nom", "").strip()
+        if not nom_labo_envoi or nom_labo_envoi.upper() == "AUTO":
+            nom_labo_envoi = "Votre Laboratoire d'Analyses"
+
+        payload = {
+            "labo_id": labo_id,
+            "labo_nom": nom_labo_envoi,
+            "dossier_ref": dossier_clean,
+            "patient_prenom": prenom_clean,
+            "patient_tel": tel_meta,
+            "url_portail": url_finale,
+        }
+
+        # Heures calmes (anti-envoi nocturne) : mise en attente locale jusqu'à l'heure de reprise
+        if (
+            file_attente is not None
+            and heures_calmes is not None
+            and heures_calmes.est_actif_maintenant(now=maintenant)
+        ):
+            ajoute = file_attente.ajouter(cle_dedup, payload)
+            if ajoute:
+                logger.info(
+                    f"Heures calmes ({heures_calmes.debut}–{heures_calmes.fin}) | canal={canal} | "
+                    f"mis en attente pour {heures_calmes.fin} | dossier={dossier_clean} | tel=***{tel_meta[-4:]}"
+                )
+            return "QUEUED"
+
+    statut_envoi = envoyer_vers_lambda(session, config["API"], payload, heures_calmes=heures_calmes)
+    if statut_envoi == "OK":
+        with _DISPATCH_LOCK:
+            anti_doublon.marquer_envoye(cle_dedup)
+        logger.info(
+            f"OK | canal={canal} | labo={payload['labo_id']} | dossier={dossier_clean} | tel=***{tel_meta[-4:]}"
+        )
+        return "OK"
+
+    if contacts_cache is not None and cles_sqlite:
+        contacts_cache.annuler_reservation_envoi(cles_sqlite, date_jour=date_jour)
+
+    if statut_envoi == "PERMANENT_ERROR":
+        return "PERMANENT_ERROR"
+
+    logger.error(f"Échec temporaire envoi AWS après {MAX_RETRIES_AWS} essais | canal={canal} | dossier={dossier_clean}")
+    return "TRANSIENT_ERROR"
+
+
 def traiter_pdf(
     chemin,
     config,
@@ -260,74 +400,72 @@ def traiter_pdf(
     file_attente=None,
     heures_calmes=None,
     maintenant=None,
+    contacts_cache: ContactsCache | None = None,
 ) -> bool:
     nom_fichier = os.path.basename(chemin)
-    labo_cfg = config["LABORATOIRE"]
 
     if not attendre_stabilite_pdf(chemin):
         return False
 
     try:
-        tel, prenom, dossier, url_portail = analyser_pdf_local(chemin, config)
+        infos = analyser_pdf_enrichi(chemin, config)
     except Exception as exc:
         logger.error(f"Erreur lecture PDF '{nom_fichier}' : {exc}")
         return False
+
+    tel = infos.get("tel")
+    prenom = infos.get("prenom") or "Patient"
+    dossier = infos.get("dossier_ref") or "BILAN"
+    url_portail = infos.get("url_portail") or ""
+    nip = infos.get("nip") or ""
+    idp = infos.get("idp") or ""
+    nom = infos.get("nom") or ""
+
+    # Fallback hybride : si le PDF ne contient aucun mobile, résoudre via le cache SQLite alimenté par l'extension Chrome
+    if not tel and contacts_cache is not None:
+        contact = contacts_cache.resoudre_contact(idp=idp, nip=nip, nom=nom, prenom=prenom)
+        if contact:
+            tel = telephone_vers_meta_digits(contact["phone_e164"])
+            idp = idp or contact.get("idp", "")
+            nip = nip or contact.get("nip", "")
+            if dossier == "BILAN":
+                dossier = idp or nip or "BILAN"
+            if prenom == "Patient":
+                prenom = formater_prenom_affichage(contact.get("prenom", ""), contact.get("nom_normalise", ""))
+            logger.info(
+                f"Mobile résolu via cache local ({contact['match_by']}) | "
+                f"fichier={nom_fichier} | dossier={dossier} | tel=***{tel[-4:]}"
+            )
+        else:
+            logger.warning(
+                f"Mobile patient introuvable (ni dans le PDF, ni dans le cache local) : {nom_fichier} "
+                f"[idp={idp or '-'}, nip={nip or '-'}] — ignoré sans consommer de crédit."
+            )
+            return True
 
     if not tel:
         logger.info(f"Ignoré (aucun mobile patient trouvé) : {nom_fichier}")
         return True
 
-    cle_dedup = f"{tel}_{dossier}"
-    if anti_doublon.est_doublon(cle_dedup):
-        logger.info(f"Doublon bloqué (déjà envoyé dans la fenêtre anti-doublon) : {cle_dedup}")
+    statut = dispatcher_notification(
+        tel=tel,
+        prenom=prenom,
+        dossier=dossier,
+        url_portail=url_portail,
+        config=config,
+        anti_doublon=anti_doublon,
+        session=session,
+        contacts_cache=contacts_cache,
+        idp=idp,
+        nip=nip,
+        canal="pdf",
+        file_attente=file_attente,
+        heures_calmes=heures_calmes,
+        maintenant=maintenant,
+    )
+
+    if statut in ("OK", "DUPLICATE", "QUEUED", "PERMANENT_ERROR"):
         return True
-
-    labo_id = labo_cfg.get("labo_id", "").strip()
-    if not labo_id or labo_id == "A_CONFIGURER":
-        logger.warning(
-            f"Configuration incomplète (labo_id=A_CONFIGURER) — envoi suspendu pour '{nom_fichier}'. "
-            "Vérifiez C:\\Pharmakode\\config.ini."
-        )
-        return False
-
-    nom_labo_envoi = labo_cfg.get("labo_nom", "").strip()
-    if not nom_labo_envoi or nom_labo_envoi.upper() == "AUTO":
-        nom_labo_envoi = "Votre Laboratoire d'Analyses"
-
-    payload = {
-        "labo_id": labo_id,
-        "labo_nom": nom_labo_envoi,
-        "dossier_ref": dossier,
-        "patient_prenom": prenom,
-        "patient_tel": tel,
-        "url_portail": url_portail,
-    }
-
-    # Heures calmes (anti-envoi nocturne) : mise en attente locale jusqu'à l'heure de reprise
-    if (
-        file_attente is not None
-        and heures_calmes is not None
-        and heures_calmes.est_actif_maintenant(now=maintenant)
-    ):
-        ajoute = file_attente.ajouter(cle_dedup, payload)
-        if ajoute:
-            logger.info(
-                f"Heures calmes ({heures_calmes.debut}–{heures_calmes.fin}) | "
-                f"mis en attente pour {heures_calmes.fin} | dossier={dossier} | tel=***{tel[-4:]}"
-            )
-        return True
-
-    statut_envoi = envoyer_vers_lambda(session, config["API"], payload, heures_calmes=heures_calmes)
-    if statut_envoi == "OK":
-        anti_doublon.marquer_envoye(cle_dedup)
-        logger.info(f"OK | labo={payload['labo_id']} | dossier={dossier} | tel=***{tel[-4:]}")
-        return True
-
-    if statut_envoi == "PERMANENT_ERROR":
-        # Évite de boucler 3 fois sur un rejet définitif (ex: 402 ou 400)
-        return True
-
-    logger.error(f"Échec temporaire envoi AWS après {MAX_RETRIES_AWS} essais : {nom_fichier}")
     return False
 
 
@@ -402,7 +540,53 @@ def main(argv=None):
     )
     heures_calmes = ReglagesHeuresCalmes.depuis_config(labo_cfg)
     file_attente = FileAttenteNocturne(QUEUE_PATH, logger=logger)
+    contacts_cache = ContactsCache(CACHE_DB_PATH, logger=logger)
     session_http = requests.Session()
+    session_bridge = requests.Session()
+
+    # Référence mutable partagée avec le thread du pont HTTP local pour supporter le rechargement à chaud
+    runtime_state = {"config": config, "heures_calmes": heures_calmes}
+
+    def _on_extension_validated(evt: dict) -> str:
+        return dispatcher_notification(
+            tel=evt["phone_e164"],
+            prenom=evt.get("prenom") or "Patient",
+            dossier=evt.get("idp") or evt.get("nip") or "BILAN",
+            url_portail=evt.get("url_portail") or "",
+            config=runtime_state["config"],
+            anti_doublon=anti_doublon,
+            session=session_bridge,
+            contacts_cache=contacts_cache,
+            idp=evt.get("idp") or "",
+            nip=evt.get("nip") or "",
+            canal="extension",
+            file_attente=file_attente,
+            heures_calmes=runtime_state["heures_calmes"],
+        )
+
+    local_bridge: LocalBridgeServer | None = None
+    pont_cfg = config["PONT_LOCAL"] if config.has_section("PONT_LOCAL") else {}
+    pont_enabled = str(pont_cfg.get("enabled", "true")).strip().lower() not in (
+        "0", "false", "no", "non", "off"
+    )
+    if pont_enabled:
+        local_key = assurer_cle_locale(config, CONFIG_PATH, logger=logger)
+        if os.path.exists(CONFIG_PATH):
+            config_mtime = os.path.getmtime(CONFIG_PATH)
+        bridge_host = str(pont_cfg.get("host", DEFAULT_BRIDGE_HOST)).strip() or DEFAULT_BRIDGE_HOST
+        try:
+            bridge_port = int(str(pont_cfg.get("port", DEFAULT_BRIDGE_PORT)).strip())
+        except ValueError:
+            bridge_port = DEFAULT_BRIDGE_PORT
+        local_bridge = LocalBridgeServer(
+            cache=contacts_cache,
+            local_key=local_key,
+            host=bridge_host,
+            port=bridge_port,
+            on_validated=_on_extension_validated,
+            logger=logger,
+        )
+        local_bridge.start()
 
     seuil_demarrage = time.time() - FENETRE_RATTRAPAGE_DEMARRAGE_SEC
     accessible, init_pdfs = lister_pdfs_scandir(dossier_export)
@@ -437,6 +621,12 @@ def main(argv=None):
                         config = charger_config()
                         labo_cfg = config["LABORATOIRE"]
                         heures_calmes = ReglagesHeuresCalmes.depuis_config(labo_cfg)
+                        runtime_state["config"] = config
+                        runtime_state["heures_calmes"] = heures_calmes
+                        if local_bridge is not None and config.has_section("PONT_LOCAL"):
+                            nouvelle_cle = config["PONT_LOCAL"].get("local_key", "").strip()
+                            if nouvelle_cle:
+                                local_bridge.local_key = nouvelle_cle
                         nouveau_dossier = labo_cfg["dossier_export"].strip()
                         if nouveau_dossier != dossier_export:
                             dossier_export = nouveau_dossier
@@ -530,6 +720,7 @@ def main(argv=None):
                             session_http,
                             file_attente=file_attente,
                             heures_calmes=heures_calmes,
+                            contacts_cache=contacts_cache,
                         ):
                             etat_fichiers[chemin] = mtime
                             echecs_par_fichier.pop(cle_tentative, None)
@@ -542,6 +733,10 @@ def main(argv=None):
 
             time.sleep(1.5)
     finally:
+        if local_bridge is not None:
+            local_bridge.stop()
+        contacts_cache.close()
+        session_bridge.close()
         session_http.close()
 
 

@@ -1,3 +1,3 @@
 """Modules internes de l'agent Windows Pharmakode."""
 
-AGENT_VERSION = "1.2.1"
+AGENT_VERSION = "1.3.0"
