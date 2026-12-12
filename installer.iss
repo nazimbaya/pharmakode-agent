@@ -44,6 +44,7 @@ FinishedLabel=L'installation est terminée avec succès.%n%nL'agent Pharmakode f
 
 [Files]
 Source: "dist\agent_pharmakode\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "chrome-extension\*"; DestDir: "{app}\chrome-extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "pharmakode.ico"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: WriteConfigIni
 
 [Dirs]
@@ -51,6 +52,7 @@ Name: "{code:GetDossierExport}"; Check: IsLocalExportDir
 
 [Icons]
 Name: "{group}\Diagnostiquer Pharmakode"; Filename: "{app}\agent_pharmakode.exe"; Parameters: "--diagnostic"; WorkingDir: "{app}"; IconFilename: "{app}\pharmakode.ico"; Comment: "Vérifier en 3 secondes la connexion et le fonctionnement de Pharmakode"
+Name: "{group}\Extension Chrome (dossier)"; Filename: "{app}\chrome-extension"; IconFilename: "{app}\pharmakode.ico"; Comment: "Ouvrir le dossier de l'extension Chrome/Edge Pharmakode SIL Bridge"
 Name: "{group}\Ouvrir le dossier Pharmakode"; Filename: "{app}"; IconFilename: "{app}\pharmakode.ico"
 Name: "{group}\Journal d'activité (pharmakode.log)"; Filename: "{app}\pharmakode.log"
 Name: "{group}\Désinstaller Pharmakode Agent"; Filename: "{uninstallexe}"; IconFilename: "{app}\pharmakode.ico"
@@ -64,7 +66,7 @@ Filename: "notepad.exe"; Parameters: """{app}\pharmakode.log"""; Description: "O
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM agent_pharmakode.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillAgent"
 Filename: "schtasks.exe"; Parameters: "/Delete /TN ""PharmakodeAgent"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "DelTask"
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""try {{ Remove-MpPreference -ExclusionPath '{app}' -ErrorAction SilentlyContinue }} catch {{}}"""; Flags: runhidden waituntilterminated; RunOnceId: "DelExcl"
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""try {{ Remove-NetFirewallRule -DisplayName 'Pharmakode Pont Local (LAN)' -ErrorAction SilentlyContinue }} catch {{}}; try {{ Remove-MpPreference -ExclusionPath '{app}' -ErrorAction SilentlyContinue }} catch {{}}"""; Flags: runhidden waituntilterminated; RunOnceId: "DelExcl"
 
 [UninstallDelete]
 Type: files; Name: "{app}\config.ini"
@@ -73,6 +75,7 @@ Type: files; Name: "{app}\sent_history.json*"
 Type: files; Name: "{app}\pending_queue.json*"
 Type: files; Name: "{app}\pharmakode_cache.db*"
 Type: files; Name: "{app}\pharmakode.log*"
+Type: filesandordirs; Name: "{app}\chrome-extension"
 
 [Code]
 var

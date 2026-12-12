@@ -50,11 +50,17 @@ jobs:
           Write-Host "Manifeste généré :"
           Write-Host $manifest
 
-      - name: Publier Setup_Pharmakode.exe et version.json
+      - name: Empaqueter l'extension Chrome/Edge autonome (Pharmakode_Chrome_Extension.zip)
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "chrome-extension\*" -DestinationPath "dist_installer/Pharmakode_Chrome_Extension.zip" -Force
+
+      - name: Publier Setup_Pharmakode.exe, version.json et l'extension Chrome
         uses: actions/upload-artifact@v4
         with:
           name: Setup_Pharmakode_Wizard
           path: |
             dist_installer/Setup_Pharmakode.exe
             dist_installer/version.json
+            dist_installer/Pharmakode_Chrome_Extension.zip
           retention-days: 90

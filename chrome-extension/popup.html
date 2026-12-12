@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pharmakode SIL Bridge</title>
+  <style>
+    :root {
+      --bg: #f5f4f0;
+      --header: #262833;
+      --card: #ffffff;
+      --border: #dce1dc;
+      --ink: #141b24;
+      --muted: #52606d;
+      --mint: #39e991;
+      --emerald: #0d8a72;
+      --emerald-dark: #0a6e5b;
+      --ok-bg: #e6f5f0;
+      --ok-fg: #0d8a72;
+      --err-bg: #fee2e2;
+      --err-fg: #b91c1c;
+      --warn-bg: #fef3c7;
+      --warn-fg: #b45309;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      width: 360px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 13px;
+      line-height: 1.4;
+    }
+
+    .header {
+      background: var(--header);
+      color: #fff;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-code { color: var(--mint); font-family: ui-monospace, Consolas, monospace; }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      color: #e5e7eb;
+    }
+    .status-pill .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #9ca3af;
+    }
+    .status-pill.ok { background: rgba(57, 233, 145, 0.18); color: var(--mint); }
+    .status-pill.ok .dot { background: var(--mint); }
+    .status-pill.err { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
+    .status-pill.err .dot { background: #ef4444; }
+    .status-pill.warn { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+    .status-pill.warn .dot { background: #f59e0b; }
+
+    .container { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+    }
+
+    .kpi-label {
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+
+    .kpi-value {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .field label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 3px;
+    }
+
+    .field input[type="text"],
+    .field input[type="password"],
+    .field select {
+      width: 100%;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--ink);
+      background: #fff;
+      outline: none;
+    }
+
+    .field input:focus,
+    .field select:focus {
+      border-color: var(--emerald);
+    }
+
+    .key-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    .key-row input { flex: 1; }
+
+    .btn-mini {
+      padding: 0 9px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #f9fafb;
+      color: var(--ink);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .btn-mini:hover { background: #eef1ef; }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 2px;
+    }
+
+    .toggle-text {
+      font-size: 12px;
+      color: var(--ink);
+    }
+    .toggle-text small {
+      display: block;
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+
+    .actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn-primary {
+      flex: 1;
+      padding: 8px 10px;
+      background: var(--emerald);
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .btn-primary:hover { background: var(--emerald-dark); }
+
+    .btn-secondary {
+      padding: 8px 10px;
+      background: #fff;
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .btn-secondary:hover { background: #f3f4f6; }
+
+    .feedback {
+      display: none;
+      font-size: 11.5px;
+      padding: 7px 9px;
+      border-radius: 6px;
+    }
+    .feedback.show { display: block; }
+    .feedback.ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .feedback.err { background: var(--err-bg); color: var(--err-fg); }
+    .feedback.warn { background: var(--warn-bg); color: var(--warn-fg); }
+
+    .inspect-box {
+      display: none;
+      background: #141b24;
+      color: #e5e7eb;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 11px;
+      padding: 8px;
+      border-radius: 6px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 130px;
+      overflow-y: auto;
+    }
+    .inspect-box.show { display: block; }
+
+    .footer {
+      text-align: center;
+      font-size: 10.5px;
+      color: var(--muted);
+      padding-bottom: 4px;
+    }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <span class="brand-code">&lt;/&gt;</span>
+      <span>Pharmakode SIL</span>
+    </div>
+    <div id="statusPill" class="status-pill">
+      <span class="dot"></span>
+      <span id="statusText">Vérification…</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">Synchronisés aujourd'hui</div>
+        <div id="syncedToday" class="kpi-value">0</div>
+        <div class="kpi-sub">Coordonnées patients</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Cache agent / File</div>
+        <div id="cachedCount" class="kpi-value">0</div>
+        <div id="queueInfo" class="kpi-sub">File d'attente : 0</div>
+      </div>
+    </section>
+
+    <div id="feedback" class="feedback"></div>
+
+    <section class="card">
+      <div class="field">
+        <label for="agentUrl">URL de l'agent local Pharmakode</label>
+        <input id="agentUrl" type="text" placeholder="http://127.0.0.1:17420" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <label for="localKey">Clé locale (X-Pharmakode-Local-Key)</label>
+        <div class="key-row">
+          <input id="localKey" type="password" placeholder="phk_loc_..." autocomplete="off">
+          <button id="toggleKeyBtn" type="button" class="btn-mini" title="Afficher/Masquer">Voir</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="silProfile">Profil SIL actif</label>
+        <select id="silProfile">
+          <option value="auto">Automatique (détecte eLIS puis générique)</option>
+          <option value="elis">eLIS (ASP.NET WebForms)</option>
+          <option value="custom">Générique / Personnalisé</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="silHostFilter">Filtre d'URL SIL (optionnel, ex: 192.168.1.10, elis)</label>
+        <input id="silHostFilter" type="text" placeholder="Vide = détection sur toutes les pages SIL" autocomplete="off">
+      </div>
+
+      <div class="toggle-row">
+        <div class="toggle-text">
+          Déclencher à la validation SIL
+          <small>Optionnel (laisser décoché si le PDF contient le lien/QR code)</small>
+        </div>
+        <input id="enableValidationTrigger" type="checkbox">
+      </div>
+
+      <div class="toggle-row">
+        <div class="toggle-text">
+          Mode Debug / Inspection terrain
+          <small>Journalise les champs détectés dans la console Chrome (F12)</small>
+        </div>
+        <input id="debugMode" type="checkbox">
+      </div>
+
+      <div class="actions">
+        <button id="saveBtn" type="button" class="btn-primary">Enregistrer &amp; Tester</button>
+        <button id="inspectBtn" type="button" class="btn-secondary" title="Inspecter les champs détectés sur l'onglet actif">Inspecter</button>
+      </div>
+
+      <pre id="inspectBox" class="inspect-box"></pre>
+    </section>
+
+    <div class="footer">
+      100 % local (Loi 18-07) · Aucune donnée médicale lue ni transmise sur Internet
+    </div>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

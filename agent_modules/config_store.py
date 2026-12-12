@@ -38,16 +38,18 @@ def build_config_defaults(base_dir: str) -> dict:
     }
 
 
-def sauvegarder_config(config: configparser.ConfigParser, config_path: str, logger=None) -> None:
+def sauvegarder_config(config: configparser.ConfigParser, config_path: str, logger=None) -> bool:
     """Écriture atomique de config.ini pour éviter toute corruption en cas de coupure secteur."""
     tmp_path = f"{config_path}.tmp"
     try:
         with open(tmp_path, "w", encoding="utf-8") as f:
             config.write(f)
         os.replace(tmp_path, config_path)
+        return True
     except Exception as exc:
         if logger:
             logger.warning(f"Impossible de mettre à jour config.ini : {exc}")
+        return False
 
 
 def assurer_cle_locale(config: configparser.ConfigParser, config_path: str | None = None, logger=None) -> str:

@@ -5,5 +5,8 @@ dist/
 *.spec
 *.log
 config.ini
-sent_history.json
+config.ini.tmp
+sent_history.json*
+pending_queue.json*
+pharmakode_cache.db*
 .DS_Store

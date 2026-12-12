@@ -4,14 +4,18 @@ from dataclasses import dataclass
 from datetime import datetime
 import json
 import os
+import socket
 import subprocess
+import sys
 import time
 import requests
 
 from agent_modules import AGENT_VERSION
-from agent_modules.config_store import assurer_cle_locale, charger_config
+from agent_modules.config_store import assurer_cle_locale, charger_config, sauvegarder_config
 from agent_modules.contacts_cache import ContactsCache
 from agent_modules.local_bridge import DEFAULT_BRIDGE_HOST, DEFAULT_BRIDGE_PORT
+
+FIREWALL_RULE_NAME = "Pharmakode Pont Local (LAN)"
 
 
 @dataclass
@@ -384,10 +388,145 @@ def _verifier_file_et_historique(history_path: str, queue_path: str) -> CheckRes
     )
 
 
+def detecter_ip_locale_lan() -> str:
+    """Détecte l'adresse IPv4 locale (Wi-Fi / Ethernet) du poste sans envoyer aucun paquet réseau."""
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(0.5)
+        sock.connect(("192.0.2.1", 80))
+        ip = sock.getsockname()[0]
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def _construire_commande_pare_feu(port: int, activer: bool) -> list[str]:
+    if activer:
+        ps_cmd = (
+            f"Remove-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -ErrorAction SilentlyContinue; "
+            f"New-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' "
+            f"-Direction Inbound -Protocol TCP -LocalPort {int(port)} "
+            f"-RemoteAddress LocalSubnet -Action Allow | Out-Null"
+        )
+    else:
+        ps_cmd = f"Remove-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -ErrorAction SilentlyContinue"
+    return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd]
+
+
+def basculer_mode_multi_pc(
+    config_path: str,
+    base_dir: str,
+    activer: bool,
+    cmd_runner=None,
+) -> tuple[bool, str, str]:
+    """
+    Active ou désactive en 1 clic le mode Multi-PC LAN :
+      - Met à jour `[PONT_LOCAL] host` (`0.0.0.0` ou `127.0.0.1`) dans config.ini
+      - Configure ou supprime la règle Pare-feu Windows limitée à `LocalSubnet`
+      - Retourne (ok, message_utilisateur, url_cible_extension)
+    """
+    try:
+        cfg = charger_config(config_path, base_dir)
+    except Exception as exc:
+        return False, f"Impossible de lire config.ini : {exc}", ""
+
+    if not cfg.has_section("PONT_LOCAL"):
+        cfg.add_section("PONT_LOCAL")
+    cfg["PONT_LOCAL"]["enabled"] = "true"
+    cfg["PONT_LOCAL"]["host"] = "0.0.0.0" if activer else DEFAULT_BRIDGE_HOST
+    port_raw = str(cfg["PONT_LOCAL"].get("port", DEFAULT_BRIDGE_PORT)).strip()
+    try:
+        port = int(port_raw)
+    except ValueError:
+        port = DEFAULT_BRIDGE_PORT
+        cfg["PONT_LOCAL"]["port"] = str(port)
+
+    assurer_cle_locale(cfg, config_path)
+    if not sauvegarder_config(cfg, config_path):
+        return False, "Impossible d'enregistrer config.ini (droits insuffisants ?).", ""
+
+    lan_ip = detecter_ip_locale_lan()
+    url_cible = f"http://{lan_ip}:{port}" if activer else f"http://127.0.0.1:{port}"
+
+    # Configuration du pare-feu Windows (uniquement sous Windows ou en test injecté)
+    firewall_note = ""
+    if os.name == "nt" or cmd_runner is not None:
+        runner = cmd_runner if cmd_runner is not None else _run_hidden_cmd
+        cmd = _construire_commande_pare_feu(port, activer=activer)
+        try:
+            rc, out = runner(cmd)
+        except Exception as exc:
+            rc, out = 1, str(exc)
+
+        if rc != 0:
+            # Si non-administrateur sous Windows, proposer l'élévation UAC native
+            if os.name == "nt" and cmd_runner is None:
+                try:
+                    import ctypes
+
+                    ps_args = f'-NoProfile -ExecutionPolicy Bypass -Command "{cmd[-1]}"'
+                    res = ctypes.windll.shell32.ShellExecuteW(
+                        None, "runas", "powershell.exe", ps_args, None, 0
+                    )
+                    if res > 32:
+                        firewall_note = " + règle Pare-feu Windows demandée (UAC)"
+                    else:
+                        firewall_note = " (Pare-feu non modifié : élévation annulée)"
+                except Exception:
+                    firewall_note = " (Pare-feu à ouvrir manuellement sur le port " + str(port) + ")"
+            else:
+                firewall_note = f" (Avertissement Pare-feu : {out.strip()[:80]})"
+        else:
+            firewall_note = (
+                " + règle Pare-feu Windows (réseau local) activée"
+                if activer
+                else " + règle Pare-feu LAN supprimée"
+            )
+
+    if activer:
+        return (
+            True,
+            f"Mode Multi-PC activé{firewall_note}. URL PC Accueil : {url_cible}",
+            url_cible,
+        )
+    return (
+        True,
+        f"Mode Mono-PC (127.0.0.1) rétabli{firewall_note}.",
+        url_cible,
+    )
+
+
 def _verifier_pont_local(
     config, base_dir: str, config_path: str, session=None
-) -> tuple[CheckResult, str]:
+) -> tuple[CheckResult, str, dict]:
     """Vérifie la configuration du pont HTTP local et du cache SQLite (extension Chrome/Edge)."""
+    extension_dir = os.path.join(base_dir, "chrome-extension")
+    default_info = {
+        "enabled": False,
+        "multi_pc": False,
+        "host": DEFAULT_BRIDGE_HOST,
+        "port": str(DEFAULT_BRIDGE_PORT),
+        "lan_ip": "127.0.0.1",
+        "url_lan": f"http://127.0.0.1:{DEFAULT_BRIDGE_PORT}",
+        "extension_dir": extension_dir,
+        "extension_presente": os.path.isdir(extension_dir),
+    }
+
     if config is None:
         return (
             CheckResult(
@@ -397,14 +536,29 @@ def _verifier_pont_local(
                 resume="Non configuré (config.ini absent)",
             ),
             "",
+            default_info,
         )
 
     pont = config["PONT_LOCAL"] if config.has_section("PONT_LOCAL") else {}
     enabled = str(pont.get("enabled", "true")).strip().lower() not in ("0", "false", "no", "non", "off")
     host = str(pont.get("host", DEFAULT_BRIDGE_HOST)).strip() or DEFAULT_BRIDGE_HOST
     port = str(pont.get("port", DEFAULT_BRIDGE_PORT)).strip() or str(DEFAULT_BRIDGE_PORT)
-    display_host = "127.0.0.1" if host == "0.0.0.0" else host
+    is_multi_pc = host == "0.0.0.0"
+    lan_ip = detecter_ip_locale_lan() if is_multi_pc else "127.0.0.1"
+    display_host = "127.0.0.1" if is_multi_pc else host
     url_base = f"http://{display_host}:{port}"
+    url_lan = f"http://{lan_ip}:{port}"
+
+    info = {
+        "enabled": enabled,
+        "multi_pc": is_multi_pc,
+        "host": host,
+        "port": port,
+        "lan_ip": lan_ip,
+        "url_lan": url_lan,
+        "extension_dir": extension_dir,
+        "extension_presente": os.path.isdir(extension_dir),
+    }
 
     if not enabled:
         return (
@@ -416,6 +570,7 @@ def _verifier_pont_local(
                 detail="Activez [PONT_LOCAL] enabled = true pour utiliser l'extension Chrome/Edge.",
             ),
             "",
+            info,
         )
 
     local_key = ""
@@ -454,16 +609,18 @@ def _verifier_pont_local(
             pass
 
     etat_txt = "En ligne" if pont_en_ligne else "Prêt"
-    mode_txt = "Multi-PC LAN (0.0.0.0)" if host == "0.0.0.0" else "Mono-PC local"
+    mode_txt = f"Multi-PC LAN ({url_lan})" if is_multi_pc else "Mono-PC local (127.0.0.1)"
+    ext_txt = "Extension incluse" if info["extension_presente"] else "Extension externe"
     return (
         CheckResult(
             cle="pont_local",
             titre="Pont Extension Chrome (Local)",
             statut="OK",
-            resume=f"{etat_txt} ({url_base}) · {nb_contacts} contact(s)",
-            detail=f"Mode : {mode_txt}  |  Clé locale : {masquer_secret(local_key)}  (100 % local, Loi 18-07)",
+            resume=f"{etat_txt} ({url_lan if is_multi_pc else url_base}) · {nb_contacts} contact(s)",
+            detail=f"Mode : {mode_txt}  |  Clé locale : {masquer_secret(local_key)}  |  {ext_txt} (Loi 18-07)",
         ),
         local_key,
+        info,
     )
 
 
@@ -494,7 +651,7 @@ def executer_diagnostic(
     res_aws = _verifier_connexion_aws(cfg, session=session)
     res_svc = _verifier_tache_windows(cmd_runner=cmd_runner)
     res_loc = _verifier_file_et_historique(history_path, queue_path)
-    res_pont, local_key_plain = _verifier_pont_local(cfg, base_dir, config_path, session=session)
+    res_pont, local_key_plain, pont_info = _verifier_pont_local(cfg, base_dir, config_path, session=session)
     logs = lire_dernieres_lignes_log(log_path, max_lignes=4)
 
     checks = [res_cfg, res_dir, res_aws, res_svc, res_loc, res_pont]
@@ -516,6 +673,7 @@ def executer_diagnostic(
         "checks": checks,
         "logs": logs,
         "pont_local_key": local_key_plain,
+        "pont_local_info": pont_info,
     }
 
 
@@ -567,8 +725,8 @@ def _afficher_fenetre_tkinter(
     root = tk.Tk()
     root.title(f"Diagnostiquer Pharmakode — v{AGENT_VERSION}")
     root.configure(bg=BG)
-    root.geometry("700x640")
-    root.minsize(640, 580)
+    root.geometry("720x690")
+    root.minsize(660, 620)
 
     if icon_path and os.path.exists(icon_path):
         try:
@@ -634,11 +792,15 @@ def _afficher_fenetre_tkinter(
     )
     lbl_logs.pack(fill="x", pady=(4, 0))
 
-    # Barre d'actions en bas
-    footer = tk.Frame(root, bg=BG, padx=18, pady=12)
+    # Barre Extension Chrome & Multi-PC LAN
+    ext_bar = tk.Frame(root, bg=BG, padx=18, pady=(0, 4))
+    ext_bar.pack(fill="x")
+
+    # Barre d'actions support en bas
+    footer = tk.Frame(root, bg=BG, padx=18, pady=(4, 12))
     footer.pack(fill="x")
-    lbl_copied = tk.Label(footer, text="", font=("Segoe UI", 9, "italic"), fg=EMERALD, bg=BG)
-    lbl_copied.pack(side="left")
+    lbl_copied = tk.Label(footer, text="", font=("Segoe UI", 8.5, "italic"), fg=EMERALD, bg=BG, anchor="w")
+    lbl_copied.pack(side="left", fill="x", expand=True)
 
     state = {"rapport": None}
 
@@ -649,19 +811,66 @@ def _afficher_fenetre_tkinter(
         root.clipboard_clear()
         root.clipboard_append(texte)
         root.update()
-        lbl_copied.config(text="Rapport copié dans le presse-papiers ✓")
+        lbl_copied.config(text="Rapport copié dans le presse-papiers ✓", fg=EMERALD)
 
     def copier_cle_locale():
         if not state["rapport"]:
             return
         cle = state["rapport"].get("pont_local_key") or ""
         if not cle:
-            lbl_copied.config(text="Aucune clé locale active dans config.ini")
+            lbl_copied.config(text="Aucune clé locale active dans config.ini", fg="#B45309")
             return
         root.clipboard_clear()
         root.clipboard_append(cle)
         root.update()
-        lbl_copied.config(text="Clé extension Chrome copiée (X-Pharmakode-Local-Key) ✓")
+        lbl_copied.config(text="Clé extension Chrome copiée (X-Pharmakode-Local-Key) ✓", fg=EMERALD)
+
+    def ouvrir_dossier_extension():
+        info = (state["rapport"] or {}).get("pont_local_info") or {}
+        ext_dir = info.get("extension_dir") or os.path.join(base_dir, "chrome-extension")
+        if not os.path.isdir(ext_dir):
+            lbl_copied.config(text=f"Dossier introuvable : {ext_dir}", fg="#B91C1C")
+            return
+        try:
+            if os.name == "nt":
+                os.startfile(ext_dir)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", ext_dir])
+            else:
+                subprocess.Popen(["xdg-open", ext_dir])
+            lbl_copied.config(text=f"Dossier extension ouvert : {ext_dir}", fg=EMERALD)
+        except Exception as exc:
+            lbl_copied.config(text=f"Impossible d'ouvrir le dossier : {exc}", fg="#B91C1C")
+
+    btn_multi_pc = tk.Button(
+        ext_bar,
+        text="Activer Multi-PC (LAN)",
+        font=("Segoe UI", 9, "bold"),
+        fg="#1E3A5F",
+        bg=CARD_BG,
+        relief="solid",
+        bd=1,
+        padx=12,
+        pady=5,
+        cursor="hand2",
+    )
+
+    def basculer_multi_pc_click():
+        info = (state["rapport"] or {}).get("pont_local_info") or {}
+        nouveau_mode = not bool(info.get("multi_pc"))
+        ok, msg, url_cible = basculer_mode_multi_pc(config_path, base_dir, activer=nouveau_mode)
+        if ok and nouveau_mode and url_cible:
+            try:
+                root.clipboard_clear()
+                root.clipboard_append(url_cible)
+                root.update()
+                msg = f"{msg} (URL copiée ✓)"
+            except Exception:
+                pass
+        lancer_checks()
+        lbl_copied.config(text=msg, fg=EMERALD if ok else "#B91C1C")
+
+    btn_multi_pc.config(command=basculer_multi_pc_click)
 
     def lancer_checks():
         lbl_global.config(text="Vérification en cours…", fg=MUTED)
@@ -677,6 +886,12 @@ def _afficher_fenetre_tkinter(
         )
         state["rapport"] = rapport
         lbl_meta.config(text=f"Agent v{rapport['version']}  ·  {rapport['horodatage']}")
+
+        info = rapport.get("pont_local_info") or {}
+        if info.get("multi_pc"):
+            btn_multi_pc.config(text="Repasser en Mono-PC", fg="#B45309")
+        else:
+            btn_multi_pc.config(text="Activer Multi-PC (LAN)", fg="#1E3A5F")
 
         fg_g, _, tag_g = COLORS.get(rapport["statut_global"], (INK, CARD_BG, "INFO"))
         lbl_global.config(text=f"[{tag_g}]  {rapport['resume_global']}", fg=fg_g)
@@ -732,11 +947,43 @@ def _afficher_fenetre_tkinter(
                     bg=CARD_BG,
                     anchor="w",
                     justify="left",
-                    wraplength=610,
+                    wraplength=630,
                 ).pack(fill="x", pady=(3, 0))
 
         lbl_logs.config(text="\n".join(line[:105] for line in rapport["logs"]))
 
+    # Boutons Extension Chrome & Multi-PC
+    tk.Button(
+        ext_bar,
+        text="Copier clé extension",
+        command=copier_cle_locale,
+        font=("Segoe UI", 9),
+        fg=EMERALD,
+        bg=CARD_BG,
+        relief="solid",
+        bd=1,
+        padx=12,
+        pady=5,
+        cursor="hand2",
+    ).pack(side="left", padx=(0, 8))
+
+    tk.Button(
+        ext_bar,
+        text="Ouvrir dossier extension",
+        command=ouvrir_dossier_extension,
+        font=("Segoe UI", 9),
+        fg=INK,
+        bg=CARD_BG,
+        relief="solid",
+        bd=1,
+        padx=12,
+        pady=5,
+        cursor="hand2",
+    ).pack(side="left", padx=(0, 8))
+
+    btn_multi_pc.pack(side="left")
+
+    # Boutons Support
     tk.Button(
         footer,
         text="Fermer",
@@ -761,20 +1008,6 @@ def _afficher_fenetre_tkinter(
         relief="solid",
         bd=1,
         padx=14,
-        pady=5,
-        cursor="hand2",
-    ).pack(side="right", padx=(0, 8))
-
-    tk.Button(
-        footer,
-        text="Copier clé extension",
-        command=copier_cle_locale,
-        font=("Segoe UI", 9),
-        fg=EMERALD,
-        bg=CARD_BG,
-        relief="solid",
-        bd=1,
-        padx=12,
         pady=5,
         cursor="hand2",
     ).pack(side="right", padx=(0, 8))

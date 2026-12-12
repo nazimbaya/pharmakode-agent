@@ -564,20 +564,25 @@ def main(argv=None):
             heures_calmes=runtime_state["heures_calmes"],
         )
 
+    def _lire_params_pont(cfg) -> tuple[bool, str, int, str]:
+        p = cfg["PONT_LOCAL"] if cfg.has_section("PONT_LOCAL") else {}
+        en = str(p.get("enabled", "true")).strip().lower() not in (
+            "0", "false", "no", "non", "off"
+        )
+        h = str(p.get("host", DEFAULT_BRIDGE_HOST)).strip() or DEFAULT_BRIDGE_HOST
+        try:
+            pt = int(str(p.get("port", DEFAULT_BRIDGE_PORT)).strip())
+        except ValueError:
+            pt = DEFAULT_BRIDGE_PORT
+        k = str(p.get("local_key", "")).strip()
+        return en, h, pt, k
+
     local_bridge: LocalBridgeServer | None = None
-    pont_cfg = config["PONT_LOCAL"] if config.has_section("PONT_LOCAL") else {}
-    pont_enabled = str(pont_cfg.get("enabled", "true")).strip().lower() not in (
-        "0", "false", "no", "non", "off"
-    )
+    pont_enabled, bridge_host, bridge_port, _ = _lire_params_pont(config)
     if pont_enabled:
         local_key = assurer_cle_locale(config, CONFIG_PATH, logger=logger)
         if os.path.exists(CONFIG_PATH):
             config_mtime = os.path.getmtime(CONFIG_PATH)
-        bridge_host = str(pont_cfg.get("host", DEFAULT_BRIDGE_HOST)).strip() or DEFAULT_BRIDGE_HOST
-        try:
-            bridge_port = int(str(pont_cfg.get("port", DEFAULT_BRIDGE_PORT)).strip())
-        except ValueError:
-            bridge_port = DEFAULT_BRIDGE_PORT
         local_bridge = LocalBridgeServer(
             cache=contacts_cache,
             local_key=local_key,
@@ -623,10 +628,33 @@ def main(argv=None):
                         heures_calmes = ReglagesHeuresCalmes.depuis_config(labo_cfg)
                         runtime_state["config"] = config
                         runtime_state["heures_calmes"] = heures_calmes
-                        if local_bridge is not None and config.has_section("PONT_LOCAL"):
-                            nouvelle_cle = config["PONT_LOCAL"].get("local_key", "").strip()
-                            if nouvelle_cle:
-                                local_bridge.local_key = nouvelle_cle
+                        new_enabled, new_host, new_port, nouvelle_cle = _lire_params_pont(config)
+                        if not new_enabled and local_bridge is not None:
+                            local_bridge.stop()
+                            local_bridge = None
+                            logger.info("[PONT_LOCAL] Pont HTTP arrêté suite au rechargement de config.ini.")
+                        elif new_enabled:
+                            cle_eff = nouvelle_cle or assurer_cle_locale(config, CONFIG_PATH, logger=logger)
+                            if os.path.exists(CONFIG_PATH):
+                                config_mtime = os.path.getmtime(CONFIG_PATH)
+                            if (
+                                local_bridge is None
+                                or local_bridge.host != new_host
+                                or local_bridge.port != new_port
+                            ):
+                                if local_bridge is not None:
+                                    local_bridge.stop()
+                                local_bridge = LocalBridgeServer(
+                                    cache=contacts_cache,
+                                    local_key=cle_eff,
+                                    host=new_host,
+                                    port=new_port,
+                                    on_validated=_on_extension_validated,
+                                    logger=logger,
+                                )
+                                local_bridge.start()
+                            else:
+                                local_bridge.local_key = cle_eff
                         nouveau_dossier = labo_cfg["dossier_export"].strip()
                         if nouveau_dossier != dossier_export:
                             dossier_export = nouveau_dossier

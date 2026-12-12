@@ -140,7 +140,13 @@ class LocalBridgeServer:
     def _is_authorized(self, norm_headers: dict[str, str]) -> bool:
         provided = str(norm_headers.get("x-pharmakode-local-key") or "").strip()
         expected = self.local_key
-        return bool(expected and provided and hmac.compare_digest(provided, expected))
+        ok = bool(expected and provided and hmac.compare_digest(provided, expected))
+        if not ok and self.logger:
+            self.logger.warning(
+                "[PONT_LOCAL] Requête refusée (HTTP 401) : la clé X-Pharmakode-Local-Key de l'extension "
+                "ne correspond pas à [PONT_LOCAL] local_key dans config.ini."
+            )
+        return ok
 
     def _handle_capture_payload(self, body: dict) -> tuple[int, dict]:
         phone_raw = str(body.get("phone") or body.get("telephone") or "").strip()
