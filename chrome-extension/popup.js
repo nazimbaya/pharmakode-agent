@@ -61,7 +61,8 @@ async function requestLanOriginPermissionIfNeeded(agentUrl) {
     if (host === "127.0.0.1" || host === "localhost") {
       return true;
     }
-    const originPattern = `${parsed.protocol}//${parsed.host}/*`;
+    // IMPORTANT Chrome MV3 : les match patterns interdisent le numéro de port (hostname, pas host)
+    const originPattern = `${parsed.protocol}//${parsed.hostname}/*`;
     const already = await chrome.permissions.contains({ origins: [originPattern] });
     if (already) return true;
     return await chrome.permissions.request({ origins: [originPattern] });
