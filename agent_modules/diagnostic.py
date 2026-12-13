@@ -793,13 +793,13 @@ def _afficher_fenetre_tkinter(
     lbl_logs.pack(fill="x", pady=(4, 0))
 
     # Barre Extension Chrome & Multi-PC LAN
-    ext_bar = tk.Frame(root, bg=BG, padx=18, pady=(0, 4))
-    ext_bar.pack(fill="x")
+    ext_bar = tk.Frame(root, bg=BG, padx=18)
+    ext_bar.pack(fill="x", pady=(0, 4))
 
     # Barre d'actions support en bas
-    footer = tk.Frame(root, bg=BG, padx=18, pady=(4, 12))
-    footer.pack(fill="x")
-    lbl_copied = tk.Label(footer, text="", font=("Segoe UI", 8.5, "italic"), fg=EMERALD, bg=BG, anchor="w")
+    footer = tk.Frame(root, bg=BG, padx=18)
+    footer.pack(fill="x", pady=(4, 12))
+    lbl_copied = tk.Label(footer, text="", font=("Segoe UI", 9, "italic"), fg=EMERALD, bg=BG, anchor="w")
     lbl_copied.pack(side="left", fill="x", expand=True)
 
     state = {"rapport": None}
