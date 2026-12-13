@@ -466,7 +466,7 @@ def _construire_commande_pare_feu(port: int, activer: bool) -> list[str]:
             f"Remove-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -ErrorAction SilentlyContinue; "
             f"New-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' "
             f"-Direction Inbound -Protocol TCP -LocalPort {int(port)} "
-            f"-RemoteAddress LocalSubnet -Action Allow | Out-Null"
+            f"-Profile Any -RemoteAddress LocalSubnet -Action Allow | Out-Null"
         )
     else:
         ps_cmd = f"Remove-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -ErrorAction SilentlyContinue"
@@ -547,10 +547,9 @@ def basculer_mode_multi_pc(
             )
 
     if activer:
-        secours = f" (ou {url_mdns})" if url_mdns and url_cible != url_mdns else ""
         return (
             True,
-            f"Mode Multi-PC activé{firewall_note}. URL PC Accueil : {url_cible}{secours}",
+            f"Mode Multi-PC activé{firewall_note}. URL PC Accueil : {url_cible}",
             url_cible,
         )
     return (
@@ -667,26 +666,19 @@ def _verifier_pont_local(
     etat_txt = "En ligne" if pont_en_ligne else "Prêt"
     ext_txt = "Extension incluse" if info["extension_presente"] else "Extension externe"
     if is_multi_pc:
-        cible_principale = url_mdns or url_lan
-        cibles_detail = f"{url_mdns} ou {url_lan}" if url_mdns else url_lan
-        mode_txt = f"Multi-PC LAN ({cibles_detail})"
+        cible_principale = url_lan
+        mode_txt = f"Multi-PC LAN ({url_lan})"
     else:
         cible_principale = url_base
         mode_txt = "Mono-PC local (127.0.0.1)"
-
-    statut_pont = "OK"
-    alerte_reseau = ""
-    if is_multi_pc and profil_reseau == "Public":
-        statut_pont = "WARN"
-        alerte_reseau = "  ⚠ Wi-Fi en profil Public : passez en « Réseau privé » dans Paramètres Windows."
 
     return (
         CheckResult(
             cle="pont_local",
             titre="Pont Extension Chrome (Local)",
-            statut=statut_pont,
+            statut="OK",
             resume=f"{etat_txt} ({cible_principale}) · {nb_contacts} contact(s)",
-            detail=f"Mode : {mode_txt}  |  Clé locale : {masquer_secret(local_key)}  |  {ext_txt} (Loi 18-07){alerte_reseau}",
+            detail=f"Mode : {mode_txt}  |  Clé locale : {masquer_secret(local_key)}  |  {ext_txt} (Loi 18-07)",
         ),
         local_key,
         info,
