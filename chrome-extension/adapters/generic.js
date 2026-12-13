@@ -139,6 +139,7 @@
     attach(ctx) {
       const { doc, loc, onCapture, onValidated, isDebug, customSelectors, enableValidationTrigger } = ctx;
       const log = U.createLogger(isDebug, "Generic");
+      let lastCapturedFp = "";
 
       function scanRoot(root, triggerName) {
         const scope = root && root.querySelectorAll ? root : doc;
@@ -146,6 +147,11 @@
         if (!data.phone || (!data.nip && !data.idp && !data.nom)) {
           return false;
         }
+        const fp = [data.nip, data.idp, data.nom, data.prenom, data.phone].join("|");
+        if (fp === lastCapturedFp) {
+          return false;
+        }
+        lastCapturedFp = fp;
         log("Capture patient (" + triggerName + ")", {
           nip: data.nip,
           idp: data.idp,
@@ -216,15 +222,21 @@
         }, 700);
       };
 
-      // Support SPA / modales injectées dynamiquement
+      // Capture initiale au chargement d'une fiche patient déjà remplie
+      const initTimer = global.setTimeout(() => {
+        scanRoot(doc, "page_load");
+      }, 400);
+
+      // Support SPA / modales / ID généré après sauvegarde AJAX
       let mutTimer = null;
       const observer = new MutationObserver(() => {
         if (mutTimer) global.clearTimeout(mutTimer);
         mutTimer = global.setTimeout(() => {
-          if (isDebug() && hasPatientForm(doc)) {
+          const captured = scanRoot(doc, "dom_update");
+          if (!captured && isDebug() && hasPatientForm(doc)) {
             log("Formulaire patient détecté après mutation DOM :", GenericAdapter.inspect(doc, loc, customSelectors));
           }
-        }, 1000);
+        }, 650);
       });
 
       doc.addEventListener("submit", handleSubmit, true);
@@ -241,6 +253,7 @@
         doc.removeEventListener("click", handleClick, true);
         doc.removeEventListener("change", handleChange, true);
         observer.disconnect();
+        global.clearTimeout(initTimer);
         if (debounceTimer) global.clearTimeout(debounceTimer);
         if (mutTimer) global.clearTimeout(mutTimer);
       };

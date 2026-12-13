@@ -80,6 +80,8 @@
         'input[name*="Tel" i]',
         'input[name*="Mobile" i]',
         'input[type="tel"]',
+        'span[id*="lblTel" i]',
+        'span[id*="lblMobile" i]',
       ],
       // Boutons d'enregistrement / sauvegarde de la fiche patient
       // TODO: calibrer sur poste réel
@@ -270,18 +272,93 @@
     attach(ctx) {
       const { doc, loc, onCapture, onValidated, isDebug, enableValidationTrigger } = ctx;
       const log = U.createLogger(isDebug, "eLIS");
+      const PENDING_STORAGE_KEY = "pharmakode_elis_pending_capture";
+      const PENDING_TTL_MS = 90000;
+      let lastCapturedFp = "";
+
+      function savePendingPrePostback(data) {
+        if (!data || !data.phone || !data.nom) return;
+        try {
+          global.sessionStorage.setItem(
+            PENDING_STORAGE_KEY,
+            JSON.stringify({
+              nomNorm: U.normalizeForMatch(data.nom),
+              prenom: data.prenom || "",
+              phone: data.phone,
+              ts: Date.now(),
+            })
+          );
+        } catch (_err) {
+          // Ignore storage quota/sandbox issues
+        }
+      }
+
+      function resolvePendingPhoneIfMatch(data) {
+        if (data.phone || (!data.nip && !data.idp)) return null;
+        try {
+          const raw = global.sessionStorage.getItem(PENDING_STORAGE_KEY);
+          if (!raw) return null;
+          const pending = JSON.parse(raw);
+          if (!pending || !pending.phone || Date.now() - Number(pending.ts || 0) > PENDING_TTL_MS) {
+            global.sessionStorage.removeItem(PENDING_STORAGE_KEY);
+            return null;
+          }
+          // Si le nom affiché correspond au patient qui vient d'être enregistré (ou si aucun nom n'est réaffiché)
+          const currentNom = U.normalizeForMatch(data.nom || "");
+          if (!currentNom || !pending.nomNorm || currentNom === pending.nomNorm) {
+            return pending;
+          }
+        } catch (_err) {
+          // Ignore
+        }
+        return null;
+      }
 
       function tryCapture(triggerName) {
         const data = extractFromSelectors(doc, ELIS_SELECTORS.accueil, true);
+
+        // Si le serveur vient de générer un NIP/IDP après postback complet mais n'a pas réaffiché le mobile
+        if (!data.phone && (data.nip || data.idp)) {
+          const pending = resolvePendingPhoneIfMatch(data);
+          if (pending) {
+            data.phone = pending.phone;
+            if (!data.prenom && pending.prenom) data.prenom = pending.prenom;
+          }
+        }
+
         if (!data.phone || (!data.nip && !data.idp && !data.nom)) {
-          log("Capture ignorée (" + triggerName + ") : champs incomplets", {
-            nip: Boolean(data.nip),
-            idp: Boolean(data.idp),
-            nom: Boolean(data.nom),
-            phoneValide: Boolean(data.phone),
-          });
+          if (triggerName === "form_submit" || triggerName === "click_enregistrer") {
+            log("Capture ignorée (" + triggerName + ") : champs incomplets", {
+              nip: Boolean(data.nip),
+              idp: Boolean(data.idp),
+              nom: Boolean(data.nom),
+              phoneValide: Boolean(data.phone),
+            });
+          }
           return false;
         }
+
+        // Mémoriser brièvement avant un éventuel postback ASP.NET générant le NIP/IDP
+        if (triggerName === "form_submit" || triggerName === "click_enregistrer" || triggerName === "field_change") {
+          savePendingPrePostback(data);
+        }
+
+        // Anti-doublon local : évite de spammer l'agent à chaque mutation DOM si rien n'a changé
+        const fp = [data.nip, data.idp, data.nom, data.prenom, data.phone].join("|");
+        if (fp === lastCapturedFp) {
+          return false;
+        }
+        lastCapturedFp = fp;
+
+        // Si NIP ou IDP est désormais capturé avec succès, nettoyer la mémoire transitoire
+        if (data.nip || data.idp) {
+          try {
+            global.sessionStorage.removeItem(PENDING_STORAGE_KEY);
+          } catch (_err) {
+            // Ignore
+          }
+        }
+
         log("Capture patient (" + triggerName + ")", {
           nip: data.nip,
           idp: data.idp,
@@ -364,16 +441,25 @@
       doc.addEventListener("click", handleClick, true);
       doc.addEventListener("change", handleChange, true);
 
-      // Surveille les mises à jour AJAX (UpdatePanel ASP.NET) sans surcharger le DOM
+      // Capture initiale au chargement de la fiche (ex: juste après un postback ASP.NET qui a généré le NIP/IDP)
+      let initTimer = null;
+      if (!isValidationScreen(loc)) {
+        initTimer = global.setTimeout(() => {
+          tryCapture("page_load");
+        }, 350);
+      }
+
+      // Surveille les mises à jour AJAX (UpdatePanel ASP.NET) : capture dès que le NIP/IDP généré apparaît
       let mutTimer = null;
       const observer = new MutationObserver(() => {
         if (isValidationScreen(loc)) return;
         if (mutTimer) global.clearTimeout(mutTimer);
         mutTimer = global.setTimeout(() => {
-          if (isDebug()) {
+          const captured = tryCapture("dom_update");
+          if (!captured && isDebug()) {
             log("UpdatePanel / DOM mis à jour — inspection rapide :", ElisAdapter.inspect(doc, loc));
           }
-        }, 900);
+        }, 550);
       });
       if (doc.body) {
         observer.observe(doc.body, { childList: true, subtree: true });
@@ -386,6 +472,7 @@
         doc.removeEventListener("click", handleClick, true);
         doc.removeEventListener("change", handleChange, true);
         observer.disconnect();
+        if (initTimer) global.clearTimeout(initTimer);
         if (blurTimer) global.clearTimeout(blurTimer);
         if (mutTimer) global.clearTimeout(mutTimer);
       };
