@@ -415,6 +415,51 @@ def detecter_ip_locale_lan() -> str:
     return "127.0.0.1"
 
 
+def detecter_nom_hote_local() -> str:
+    """Retourne le nom mDNS `<hostname>.local` utilisable en Multi-PC sans IP fixe."""
+    try:
+        raw = socket.gethostname().strip()
+        if not raw:
+            return ""
+        base = raw.split(".")[0].strip()
+        if base and base.lower() != "localhost":
+            return f"{base}.local"
+    except OSError:
+        pass
+    return ""
+
+
+def _verifier_profil_reseau_windows(cmd_runner=None) -> str:
+    """
+    Vérifie si le réseau Windows actif est en profil 'Private', 'Public' ou 'Unknown'.
+    En mode Multi-PC LAN, un profil 'Public' bloque souvent le port 17420.
+    """
+    if os.name != "nt" and cmd_runner is None:
+        return "Unknown"
+    runner = cmd_runner if cmd_runner is not None else _run_hidden_cmd
+    try:
+        rc, out = runner(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "(Get-NetConnectionProfile | Select-Object -ExpandProperty NetworkCategory) -join ','",
+            ]
+        )
+        if rc != 0:
+            return "Unknown"
+        low = (out or "").lower()
+        if "private" in low or "domainauthenticated" in low:
+            return "Private"
+        if "public" in low:
+            return "Public"
+    except Exception:
+        pass
+    return "Unknown"
+
+
 def _construire_commande_pare_feu(port: int, activer: bool) -> list[str]:
     if activer:
         ps_cmd = (
@@ -461,7 +506,10 @@ def basculer_mode_multi_pc(
         return False, "Impossible d'enregistrer config.ini (droits insuffisants ?).", ""
 
     lan_ip = detecter_ip_locale_lan()
-    url_cible = f"http://{lan_ip}:{port}" if activer else f"http://127.0.0.1:{port}"
+    mdns_host = detecter_nom_hote_local()
+    url_mdns = f"http://{mdns_host}:{port}" if mdns_host else ""
+    url_ip = f"http://{lan_ip}:{port}"
+    url_cible = (url_mdns or url_ip) if activer else f"http://127.0.0.1:{port}"
 
     # Configuration du pare-feu Windows (uniquement sous Windows ou en test injecté)
     firewall_note = ""
@@ -499,9 +547,10 @@ def basculer_mode_multi_pc(
             )
 
     if activer:
+        secours = f" (ou {url_ip})" if url_mdns and lan_ip != "127.0.0.1" else ""
         return (
             True,
-            f"Mode Multi-PC activé{firewall_note}. URL PC Accueil : {url_cible}",
+            f"Mode Multi-PC activé{firewall_note}. URL PC Accueil : {url_cible}{secours}",
             url_cible,
         )
     return (
@@ -512,7 +561,7 @@ def basculer_mode_multi_pc(
 
 
 def _verifier_pont_local(
-    config, base_dir: str, config_path: str, session=None
+    config, base_dir: str, config_path: str, session=None, cmd_runner=None
 ) -> tuple[CheckResult, str, dict]:
     """Vérifie la configuration du pont HTTP local et du cache SQLite (extension Chrome/Edge)."""
     extension_dir = os.path.join(base_dir, "chrome-extension")
@@ -523,6 +572,8 @@ def _verifier_pont_local(
         "port": str(DEFAULT_BRIDGE_PORT),
         "lan_ip": "127.0.0.1",
         "url_lan": f"http://127.0.0.1:{DEFAULT_BRIDGE_PORT}",
+        "url_mdns": "",
+        "profil_reseau": "Unknown",
         "extension_dir": extension_dir,
         "extension_presente": os.path.isdir(extension_dir),
     }
@@ -545,9 +596,12 @@ def _verifier_pont_local(
     port = str(pont.get("port", DEFAULT_BRIDGE_PORT)).strip() or str(DEFAULT_BRIDGE_PORT)
     is_multi_pc = host == "0.0.0.0"
     lan_ip = detecter_ip_locale_lan() if is_multi_pc else "127.0.0.1"
+    mdns_host = detecter_nom_hote_local() if is_multi_pc else ""
     display_host = "127.0.0.1" if is_multi_pc else host
     url_base = f"http://{display_host}:{port}"
     url_lan = f"http://{lan_ip}:{port}"
+    url_mdns = f"http://{mdns_host}:{port}" if mdns_host else ""
+    profil_reseau = _verifier_profil_reseau_windows(cmd_runner=cmd_runner) if is_multi_pc else "Unknown"
 
     info = {
         "enabled": enabled,
@@ -556,6 +610,8 @@ def _verifier_pont_local(
         "port": port,
         "lan_ip": lan_ip,
         "url_lan": url_lan,
+        "url_mdns": url_mdns,
+        "profil_reseau": profil_reseau,
         "extension_dir": extension_dir,
         "extension_presente": os.path.isdir(extension_dir),
     }
@@ -609,15 +665,28 @@ def _verifier_pont_local(
             pass
 
     etat_txt = "En ligne" if pont_en_ligne else "Prêt"
-    mode_txt = f"Multi-PC LAN ({url_lan})" if is_multi_pc else "Mono-PC local (127.0.0.1)"
     ext_txt = "Extension incluse" if info["extension_presente"] else "Extension externe"
+    if is_multi_pc:
+        cible_principale = url_mdns or url_lan
+        cibles_detail = f"{url_mdns} ou {url_lan}" if url_mdns else url_lan
+        mode_txt = f"Multi-PC LAN ({cibles_detail})"
+    else:
+        cible_principale = url_base
+        mode_txt = "Mono-PC local (127.0.0.1)"
+
+    statut_pont = "OK"
+    alerte_reseau = ""
+    if is_multi_pc and profil_reseau == "Public":
+        statut_pont = "WARN"
+        alerte_reseau = "  ⚠ Wi-Fi en profil Public : passez en « Réseau privé » dans Paramètres Windows."
+
     return (
         CheckResult(
             cle="pont_local",
             titre="Pont Extension Chrome (Local)",
-            statut="OK",
-            resume=f"{etat_txt} ({url_lan if is_multi_pc else url_base}) · {nb_contacts} contact(s)",
-            detail=f"Mode : {mode_txt}  |  Clé locale : {masquer_secret(local_key)}  |  {ext_txt} (Loi 18-07)",
+            statut=statut_pont,
+            resume=f"{etat_txt} ({cible_principale}) · {nb_contacts} contact(s)",
+            detail=f"Mode : {mode_txt}  |  Clé locale : {masquer_secret(local_key)}  |  {ext_txt} (Loi 18-07){alerte_reseau}",
         ),
         local_key,
         info,
@@ -651,7 +720,9 @@ def executer_diagnostic(
     res_aws = _verifier_connexion_aws(cfg, session=session)
     res_svc = _verifier_tache_windows(cmd_runner=cmd_runner)
     res_loc = _verifier_file_et_historique(history_path, queue_path)
-    res_pont, local_key_plain, pont_info = _verifier_pont_local(cfg, base_dir, config_path, session=session)
+    res_pont, local_key_plain, pont_info = _verifier_pont_local(
+        cfg, base_dir, config_path, session=session, cmd_runner=cmd_runner
+    )
     logs = lire_dernieres_lignes_log(log_path, max_lignes=4)
 
     checks = [res_cfg, res_dir, res_aws, res_svc, res_loc, res_pont]

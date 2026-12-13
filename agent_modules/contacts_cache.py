@@ -445,3 +445,42 @@ class ContactsCache:
                 [jour, *cles],
             )
             self._conn.commit()
+
+    def purger_donnees_expirees(
+        self,
+        retention_contacts_jours: int = 90,
+        retention_envois_jours: int = 30,
+        now_utc: datetime | None = None,
+    ) -> dict[str, int]:
+        """
+        Purge automatique conforme Loi 18-07 :
+          - Supprime les contacts non mis à jour depuis plus de `retention_contacts_jours` (90 j par défaut).
+          - Supprime les clés anti-doublon de plus de `retention_envois_jours` (30 j par défaut).
+        """
+        ref = now_utc or datetime.now(timezone.utc)
+        cutoff_contacts = (ref - timedelta(days=max(1, int(retention_contacts_jours)))).isoformat()
+        cutoff_envois = (ref - timedelta(days=max(1, int(retention_envois_jours)))).strftime("%Y-%m-%d")
+
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "DELETE FROM patient_contacts_cache WHERE updated_at < ?",
+                (cutoff_contacts,),
+            )
+            purged_contacts = int(cur.rowcount or 0)
+            cur.execute(
+                "DELETE FROM sent_notifications WHERE date_jour < ?",
+                (cutoff_envois,),
+            )
+            purged_envois = int(cur.rowcount or 0)
+            self._conn.commit()
+
+        if self.logger and (purged_contacts > 0 or purged_envois > 0):
+            self.logger.info(
+                f"[LOI 18-07] Purge SQLite locale : {purged_contacts} contact(s) > {retention_contacts_jours}j, "
+                f"{purged_envois} historique(s) > {retention_envois_jours}j supprimé(s)."
+            )
+        return {
+            "contacts_purges": purged_contacts,
+            "envois_purges": purged_envois,
+        }

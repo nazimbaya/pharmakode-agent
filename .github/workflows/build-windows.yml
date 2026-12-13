@@ -21,6 +21,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Vérification qualité bloquante (Python, AST Tkinter, Manifest V3 & JS)
+        shell: pwsh
+        run: |
+          python scripts/verify_build.py
+          node --check chrome-extension/background.js
+          node --check chrome-extension/content.js
+          node --check chrome-extension/popup.js
+          node --check chrome-extension/adapters/base.js
+          node --check chrome-extension/adapters/elis.js
+          node --check chrome-extension/adapters/generic.js
+
       - name: Compiler agent_pharmakode (--onedir avec icône, OCR local, diagnostic et auto-update)
         run: |
           pyinstaller --noconfirm --onedir --noconsole --icon=pharmakode.ico --name agent_pharmakode --collect-data rapidocr_onnxruntime --hidden-import rapidocr_onnxruntime --hidden-import fitz --hidden-import tkinter --hidden-import sqlite3 --hidden-import agent_modules --hidden-import agent_modules.quiet_hours --hidden-import agent_modules.diagnostic --hidden-import agent_modules.auto_updater --hidden-import agent_modules.contacts_cache --hidden-import agent_modules.local_bridge agent_pharmakode.py

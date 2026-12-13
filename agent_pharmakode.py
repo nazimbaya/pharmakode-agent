@@ -83,6 +83,26 @@ MAX_RETRIES_FICHIER = 3
 FENETRE_RATTRAPAGE_DEMARRAGE_SEC = 7200  # Traite les PDF de moins de 2h au démarrage
 HEARTBEAT_INTERVAL_SEC = 4 * 3600        # Signal de vie toutes les 4 heures
 HEARTBEAT_RETRY_SEC = 900                # Nouvelle tentative après 15 min si hors-ligne au boot
+CACHE_PURGE_INTERVAL_SEC = 24 * 3600     # Purge quotidienne SQLite (Loi 18-07)
+
+
+def _lire_delai_tampon(labo_cfg) -> int:
+    try:
+        val = int(str(labo_cfg.get("delai_tampon_secondes", "0")).strip() or "0")
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(val, 1800))
+
+
+def pdf_pret_apres_tampon(mtime: float, delai_tampon_sec: int, now_ts: float | None = None) -> bool:
+    """
+    Délai tampon anti-correction biologiste : attend `delai_tampon_sec` secondes sans
+    réécriture du PDF avant d'envoyer la notification WhatsApp.
+    """
+    if delai_tampon_sec <= 0:
+        return True
+    maintenant = time.time() if now_ts is None else now_ts
+    return (maintenant - float(mtime)) >= delai_tampon_sec
 
 CONFIG_DEFAULTS = build_config_defaults(BASE_DIR)
 
@@ -539,8 +559,11 @@ def main(argv=None):
         HISTORY_PATH, fenetre_heures=labo_cfg.get("anti_doublon_heures", 24), logger=logger
     )
     heures_calmes = ReglagesHeuresCalmes.depuis_config(labo_cfg)
+    delai_tampon_sec = _lire_delai_tampon(labo_cfg)
     file_attente = FileAttenteNocturne(QUEUE_PATH, logger=logger)
     contacts_cache = ContactsCache(CACHE_DB_PATH, logger=logger)
+    contacts_cache.purger_donnees_expirees()
+    prochaine_purge_cache = time.monotonic() + CACHE_PURGE_INTERVAL_SEC
     session_http = requests.Session()
     session_bridge = requests.Session()
 
@@ -626,6 +649,7 @@ def main(argv=None):
                         config = charger_config()
                         labo_cfg = config["LABORATOIRE"]
                         heures_calmes = ReglagesHeuresCalmes.depuis_config(labo_cfg)
+                        delai_tampon_sec = _lire_delai_tampon(labo_cfg)
                         runtime_state["config"] = config
                         runtime_state["heures_calmes"] = heures_calmes
                         new_enabled, new_host, new_port, nouvelle_cle = _lire_params_pont(config)
@@ -668,6 +692,10 @@ def main(argv=None):
                     pass
 
                 now_mono = time.monotonic()
+                if now_mono >= prochaine_purge_cache:
+                    prochaine_purge_cache = now_mono + CACHE_PURGE_INTERVAL_SEC
+                    contacts_cache.purger_donnees_expirees()
+
                 if now_mono >= prochain_heartbeat:
                     hb_ok = envoyer_heartbeat(session_http, config, heures_calmes=heures_calmes)
                     prochain_heartbeat = now_mono + (
@@ -734,6 +762,8 @@ def main(argv=None):
 
                 for chemin, mtime in actuels.items():
                     if etat_fichiers.get(chemin) != mtime:
+                        if not pdf_pret_apres_tampon(mtime, delai_tampon_sec):
+                            continue
                         cle_tentative = (chemin, mtime)
                         if echecs_par_fichier.get(cle_tentative, 0) >= MAX_RETRIES_FICHIER:
                             etat_fichiers[chemin] = mtime

@@ -86,6 +86,7 @@ var
   LambdaUrlValue: String;
   TelsIgnorerValue: String;
   AntiDoublonValue: String;
+  DelaiTamponValue: String;
   RegexDossierValue: String;
   RegexPatientValue: String;
   PontEnabledValue: String;
@@ -129,6 +130,7 @@ begin
   LambdaUrlValue := Trim(GetIniString('API', 'lambda_url', 'https://fzajtajg4baxxmdxumk6xvaxqm0vvvga.lambda-url.eu-north-1.on.aws/', EffectiveIni));
   TelsIgnorerValue := Trim(GetIniString('LABORATOIRE', 'tels_labo_ignorer', '', EffectiveIni));
   AntiDoublonValue := Trim(GetIniString('LABORATOIRE', 'anti_doublon_heures', '24', EffectiveIni));
+  DelaiTamponValue := Trim(GetIniString('LABORATOIRE', 'delai_tampon_secondes', '0', EffectiveIni));
   RegexDossierValue := GetIniString('EXTRACTION_SIL', 'regex_dossier', '(?:N[\xB0o]?\s*)?(?:Dossier|Demande|R[\xE9e]f|Ref|Bilan|Code|ID)\s*(?:N[\xB0o]\s*)?[:#\xB0-]?\s*([A-Z0-9/_-]{3,})', EffectiveIni);
   RegexPatientValue := GetIniString('EXTRACTION_SIL', 'regex_patient', '(?:Patient|Nom\s*(?:&|et)?\s*Pr[\xE9e]nom|Nom|B[\xE9e]n[\xE9e]ficiaire)\s*[:#-]?\s*([A-Za-z\xC0-\xFF.''-]+(?:[^\S\r\n]+[A-Za-z\xC0-\xFF.''-]+)*)', EffectiveIni);
   PontEnabledValue := Trim(GetIniString('PONT_LOCAL', 'enabled', 'true', EffectiveIni));
@@ -355,7 +357,7 @@ begin
   if LaboNomVal = '' then
     LaboNomVal := 'AUTO';
 
-  SetArrayLength(Lines, 22);
+  SetArrayLength(Lines, 23);
   Lines[0] := '[API]';
   Lines[1] := 'lambda_url = ' + LambdaUrlValue;
   Lines[2] := 'api_secret = ' + Trim(LaboPage.Values[2]);
@@ -367,17 +369,18 @@ begin
   Lines[8] := 'url_portail_defaut = ' + Trim(LaboPage.Values[3]);
   Lines[9] := 'tels_labo_ignorer = ' + TelsIgnorerValue;
   Lines[10] := 'anti_doublon_heures = ' + AntiDoublonValue;
-  Lines[11] := '';
-  Lines[12] := '[EXTRACTION_SIL]';
-  Lines[13] := 'regex_dossier = ' + RegexDossierValue;
-  Lines[14] := 'regex_patient = ' + RegexPatientValue;
-  Lines[15] := '';
-  Lines[16] := '[PONT_LOCAL]';
-  Lines[17] := 'enabled = ' + PontEnabledValue;
-  Lines[18] := 'host = ' + PontHostValue;
-  Lines[19] := 'port = ' + PontPortValue;
-  Lines[20] := 'local_key = ' + PontLocalKeyValue;
-  Lines[21] := '';
+  Lines[11] := 'delai_tampon_secondes = ' + DelaiTamponValue;
+  Lines[12] := '';
+  Lines[13] := '[EXTRACTION_SIL]';
+  Lines[14] := 'regex_dossier = ' + RegexDossierValue;
+  Lines[15] := 'regex_patient = ' + RegexPatientValue;
+  Lines[16] := '';
+  Lines[17] := '[PONT_LOCAL]';
+  Lines[18] := 'enabled = ' + PontEnabledValue;
+  Lines[19] := 'host = ' + PontHostValue;
+  Lines[20] := 'port = ' + PontPortValue;
+  Lines[21] := 'local_key = ' + PontLocalKeyValue;
+  Lines[22] := '';
 
   // Écrit en UTF-8 sans BOM AVANT l'exécution de [Run] (compatible toutes versions Inno Setup 6.x)
   SaveStringsToUTF8File(TargetIni, Lines, False);

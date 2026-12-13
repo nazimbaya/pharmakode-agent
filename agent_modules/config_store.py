@@ -19,6 +19,7 @@ def build_config_defaults(base_dir: str) -> dict:
             "url_portail_defaut": "",
             "tels_labo_ignorer": "",
             "anti_doublon_heures": "24",
+            "delai_tampon_secondes": "0",
             "heures_calmes_actives": "false",
             "heure_calme_debut": "21:00",
             "heure_calme_fin": "07:30",
