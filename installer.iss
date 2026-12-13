@@ -1,12 +1,12 @@
 [Setup]
 AppId={{8F3A2B1C-4D5E-6F70-8A9B-0C1D2E3F4A5B}
 AppName=Pharmakode Agent
-AppVersion=1.3.0
-AppVerName=Pharmakode Agent 1.3.0
+AppVersion=1.3.1
+AppVerName=Pharmakode Agent 1.3.1
 AppPublisher=Pharmakode
 AppPublisherURL=https://pharmakode.dz
 AppSupportURL=https://pharmakode.dz/dashboard
-VersionInfoVersion=1.3.0.0
+VersionInfoVersion=1.3.1.0
 VersionInfoCompany=Pharmakode
 VersionInfoDescription=Assistant d'installation Pharmakode Agent (Notifications WhatsApp)
 VersionInfoProductName=Pharmakode Agent
@@ -36,9 +36,9 @@ CloseApplications=force
 Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 
 [Messages]
-SetupWindowTitle=Installation — Pharmakode Agent 1.3.0
+SetupWindowTitle=Installation — Pharmakode Agent 1.3.1
 WelcomeLabel1=Bienvenue dans l'assistant d'installation de Pharmakode
-WelcomeLabel2=Cet assistant installe Pharmakode Agent (v1.3.0) en service d'arrière-plan Windows sur le poste de votre laboratoire.%n%n• 100 %% local : aucun bilan PDF ne quitte le laboratoire (Loi 18-07).%n• Compatible dossier local, partage réseau (\\SERVEUR\Dossier) et extension Chrome/Edge SIL.%n• Démarrage automatique silencieux avec Windows.%n%nCliquez sur Suivant pour configurer votre laboratoire.
+WelcomeLabel2=Cet assistant installe Pharmakode Agent (v1.3.1) en service d'arrière-plan Windows sur le poste de votre laboratoire.%n%n• 100 %% local : aucun bilan PDF ne quitte le laboratoire (Loi 18-07).%n• Compatible dossier local, partage réseau (\\SERVEUR\Dossier) et extension Chrome/Edge SIL.%n• Démarrage automatique silencieux avec Windows.%n%nCliquez sur Suivant pour configurer votre laboratoire.
 FinishedHeadingLabel=Pharmakode Agent est installé et actif !
 FinishedLabel=L'installation est terminée avec succès.%n%nL'agent Pharmakode fonctionne désormais silencieusement en arrière-plan et démarrera automatiquement à chaque allumage du poste.%n%nVous pouvez vérifier son état à tout moment via le raccourci « Diagnostiquer Pharmakode » dans le Menu Démarrer.%n%nEspace Laboratoire : https://pharmakode.dz/dashboard
 
