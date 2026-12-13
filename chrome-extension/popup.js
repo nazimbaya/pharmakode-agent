@@ -68,15 +68,22 @@ function getLanOriginPattern(agentUrl) {
   }
 }
 
-async function refreshHealth() {
+async function refreshHealth(forceDiscover = false) {
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ type: "CHECK_HEALTH" }, (resp) => {
+    const msgType = forceDiscover ? "DISCOVER_AGENT" : "CHECK_HEALTH";
+    chrome.runtime.sendMessage({ type: msgType }, (resp) => {
       if (chrome.runtime.lastError || !resp) {
         renderStatus({ connected: false, lastError: "Service Worker indisponible." }, 0, null);
         resolve();
         return;
       }
+      if (resp.agentUrl) {
+        $("agentUrl").value = resp.agentUrl;
+      }
       renderStatus(resp.status, resp.queueLength || 0, resp.dailyStats);
+      if (resp.status && resp.status.connected && resp.status.autoRecovered) {
+        showFeedback("Nouvelle IP détectée automatiquement : " + resp.agentUrl + " ✓", "ok");
+      }
       resolve(resp);
     });
   });
@@ -116,6 +123,31 @@ $("toggleKeyBtn").addEventListener("click", () => {
   const isPwd = input.type === "password";
   input.type = isPwd ? "text" : "password";
   $("toggleKeyBtn").textContent = isPwd ? "Cacher" : "Voir";
+});
+
+$("scanLanBtn").addEventListener("click", async () => {
+  const agentUrl = normalizeUrlInput($("agentUrl").value);
+  const localKey = $("localKey").value.trim();
+  if (!localKey) {
+    showFeedback("Saisissez d'abord la clé locale (X-Pharmakode-Local-Key).", "warn");
+    return;
+  }
+  await chrome.storage.local.set({ agentUrl, localKey });
+  const btn = $("scanLanBtn");
+  btn.disabled = true;
+  btn.textContent = "Scan…";
+  showFeedback("Recherche automatique de l'agent sur le réseau local…", "ok");
+  try {
+    const resp = await refreshHealth(true);
+    if (resp && resp.status && resp.status.connected) {
+      showFeedback("Agent trouvé sur " + (resp.agentUrl || agentUrl) + " ✓", "ok");
+    } else {
+      showFeedback("Agent introuvable sur ce sous-réseau Wi-Fi.", "err");
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Scanner";
+  }
 });
 
 $("saveBtn").addEventListener("click", async () => {

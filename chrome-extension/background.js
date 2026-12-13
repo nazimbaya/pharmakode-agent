@@ -18,7 +18,13 @@ const DEFAULT_CONFIG = {
 
 const ALARM_HEALTH_FLUSH = "pharmakode_health_and_flush";
 const MAX_QUEUE_SIZE = 500;
-const FETCH_TIMEOUT_MS = 7000;
+const FETCH_TIMEOUT_MS = 4500;
+const DISCOVER_TIMEOUT_MS = 900;
+const DISCOVER_BATCH_SIZE = 32;
+const DISCOVER_COOLDOWN_MS = 45000;
+
+let isScanningSubnet = false;
+let lastScanAtMs = 0;
 
 function todayKey() {
   const d = new Date();
@@ -83,13 +89,129 @@ async function setBadge(state) {
   }
 }
 
-async function fetchWithTimeout(url, options) {
+async function fetchWithTimeout(url, options, timeoutMs = FETCH_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
+  }
+}
+
+function extractPrivateIpv4Target(rawUrl) {
+  try {
+    const parsed = new URL(normalizeAgentUrl(rawUrl));
+    const host = parsed.hostname.toLowerCase();
+    const isPrivateV4 =
+      /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+      /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host);
+    if (!isPrivateV4) return null;
+    const parts = host.split(".");
+    return {
+      protocol: parsed.protocol || "http:",
+      prefix: `${parts[0]}.${parts[1]}.${parts[2]}`,
+      currentOctet: parseInt(parts[3], 10),
+      port: parsed.port || "17420",
+    };
+  } catch (_err) {
+    return null;
+  }
+}
+
+function buildOrderedOctets(centerOctet) {
+  const octets = [];
+  const seen = new Set();
+  const add = (n) => {
+    if (n >= 1 && n <= 254 && !seen.has(n)) {
+      seen.add(n);
+      octets.push(n);
+    }
+  };
+  // Priorité aux IP voisines de l'ancienne IP (DHCP réattribue souvent une IP proche)
+  if (Number.isInteger(centerOctet) && centerOctet >= 1 && centerOctet <= 254) {
+    for (let delta = 1; delta <= 25; delta += 1) {
+      add(centerOctet + delta);
+      add(centerOctet - delta);
+    }
+  }
+  for (let n = 1; n <= 254; n += 1) {
+    if (n !== centerOctet) add(n);
+  }
+  return octets;
+}
+
+async function probeAgentCandidate(url, localKey) {
+  try {
+    const resp = await fetchWithTimeout(
+      `${url}/local/health`,
+      {
+        method: "GET",
+        headers: { "X-Pharmakode-Local-Key": localKey },
+      },
+      DISCOVER_TIMEOUT_MS
+    );
+    if (!resp.ok) return null;
+    const body = await resp.json();
+    if (body && body.status === "ok") {
+      return {
+        url,
+        version: body.version || "",
+        cachedContactsCount: Number(body.cached_contacts_count || 0),
+      };
+    }
+  } catch (_err) {
+    // Candidat hors ligne ou port fermé
+  }
+  return null;
+}
+
+/**
+ * Auto-redécouverte 100 % locale (Loi 18-07) : si le PC Windows change d'IP après un redémarrage
+ * ou une coupure de courant, scanne le sous-réseau /24 local avec la clé X-Pharmakode-Local-Key
+ * et met à jour agentUrl automatiquement en ~2–3 secondes.
+ */
+async function autoDiscoverAgentOnSubnet(cfg, force = false) {
+  if (!cfg.localKey) return null;
+  const target = extractPrivateIpv4Target(cfg.agentUrl);
+  if (!target) return null;
+
+  const now = Date.now();
+  if (isScanningSubnet) return null;
+  if (!force && now - lastScanAtMs < DISCOVER_COOLDOWN_MS) return null;
+
+  isScanningSubnet = true;
+  lastScanAtMs = now;
+  try {
+    const octets = buildOrderedOctets(target.currentOctet);
+    for (let i = 0; i < octets.length; i += DISCOVER_BATCH_SIZE) {
+      const batch = octets.slice(i, i + DISCOVER_BATCH_SIZE);
+      const results = await Promise.all(
+        batch.map((oct) =>
+          probeAgentCandidate(`${target.protocol}//${target.prefix}.${oct}:${target.port}`, cfg.localKey)
+        )
+      );
+      const found = results.find(Boolean);
+      if (found) {
+        await chrome.storage.local.set({ agentUrl: found.url });
+        await setBadge("connected");
+        const st = {
+          connected: true,
+          authError: false,
+          version: found.version,
+          cachedContactsCount: found.cachedContactsCount,
+          agentUrl: found.url,
+          autoRecovered: true,
+          lastError: "",
+        };
+        await saveAgentStatus(st);
+        return st;
+      }
+    }
+    return null;
+  } finally {
+    isScanningSubnet = false;
   }
 }
 
@@ -113,7 +235,9 @@ async function saveAgentStatus(statusObj) {
   });
 }
 
-async function checkAgentHealth() {
+async function checkAgentHealth(options = {}) {
+  const allowAutoDiscover = options.allowAutoDiscover !== false;
+  const forceDiscover = Boolean(options.forceDiscover);
   const cfg = await getConfig();
   if (!isAllowedLocalAgentUrl(cfg.agentUrl)) {
     await setBadge("offline");
@@ -182,20 +306,31 @@ async function checkAgentHealth() {
       authError: false,
       version: body.version || "",
       cachedContactsCount: Number(body.cached_contacts_count || 0),
+      agentUrl: cfg.agentUrl,
+      autoRecovered: false,
       lastError: "",
     };
     await saveAgentStatus(st);
     return st;
   } catch (err) {
+    // Si l'IP LAN ne répond plus (ex: PC Windows redémarré avec nouvelle IP DHCP), auto-redécouverte silencieuse !
+    if (allowAutoDiscover) {
+      const recovered = await autoDiscoverAgentOnSubnet(cfg, forceDiscover);
+      if (recovered) {
+        return recovered;
+      }
+    }
+
     await setBadge("offline");
     const detail = err && err.name === "AbortError"
-      ? "Délai dépassé (essayez l'IP IPv4 directe ex: http://10.x.x.x:17420)."
+      ? "Délai dépassé (vérifiez que l'agent Windows est allumé sur le même Wi-Fi)."
       : "Agent local Pharmakode injoignable.";
     const st = {
       connected: false,
       authError: false,
       version: "",
       cachedContactsCount: 0,
+      agentUrl: cfg.agentUrl,
       lastError: detail,
     };
     await saveAgentStatus(st);
@@ -336,6 +471,14 @@ async function handleIncomingEvent(kind, payload) {
   if (res.retryable) {
     const queueSize = await enqueueItem(kind, payload);
     await setBadge(res.authError ? "auth_error" : "offline");
+    // Si l'IP LAN a changé, lancer une auto-redécouverte en arrière-plan pour vider la file aussitôt
+    if (!res.authError) {
+      autoDiscoverAgentOnSubnet(cfg, false)
+        .then((recovered) => {
+          if (recovered) flushOfflineQueue();
+        })
+        .catch(() => {});
+    }
     return { ok: false, queued: true, queueSize, error: res.error };
   }
 
@@ -377,13 +520,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === "CHECK_HEALTH") {
-    checkAgentHealth()
+  if (message.type === "CHECK_HEALTH" || message.type === "DISCOVER_AGENT") {
+    const forceDiscover = message.type === "DISCOVER_AGENT";
+    checkAgentHealth({ allowAutoDiscover: true, forceDiscover })
       .then(async (st) => {
         if (st.connected) await flushOfflineQueue();
-        const stored = await chrome.storage.local.get(["offlineQueue", "dailyStats"]);
+        const stored = await chrome.storage.local.get(["agentUrl", "offlineQueue", "dailyStats"]);
         sendResponse({
           status: st,
+          agentUrl: stored.agentUrl || DEFAULT_CONFIG.agentUrl,
           queueLength: Array.isArray(stored.offlineQueue) ? stored.offlineQueue.length : 0,
           dailyStats: stored.dailyStats || { date: todayKey(), syncedCount: 0 },
         });
