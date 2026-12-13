@@ -54,20 +54,17 @@ function normalizeUrlInput(raw) {
   return u;
 }
 
-async function requestLanOriginPermissionIfNeeded(agentUrl) {
+function getLanOriginPattern(agentUrl) {
   try {
     const parsed = new URL(agentUrl);
     const host = parsed.hostname.toLowerCase();
     if (host === "127.0.0.1" || host === "localhost") {
-      return true;
+      return null;
     }
     // IMPORTANT Chrome MV3 : les match patterns interdisent le numéro de port (hostname, pas host)
-    const originPattern = `${parsed.protocol}//${parsed.hostname}/*`;
-    const already = await chrome.permissions.contains({ origins: [originPattern] });
-    if (already) return true;
-    return await chrome.permissions.request({ origins: [originPattern] });
+    return `${parsed.protocol}//${parsed.hostname}/*`;
   } catch (_err) {
-    return false;
+    return null;
   }
 }
 
@@ -131,12 +128,8 @@ $("saveBtn").addEventListener("click", async () => {
 
   $("agentUrl").value = agentUrl;
 
-  const granted = await requestLanOriginPermissionIfNeeded(agentUrl);
-  if (!granted) {
-    showFeedback("Autorisation réseau LAN refusée pour " + agentUrl, "warn");
-  }
-
-  await chrome.storage.local.set({
+  // 1. Lancer l'enregistrement immédiatement (sans attendre la boîte de permission qui peut fermer la popup)
+  const savePromise = chrome.storage.local.set({
     agentUrl,
     localKey,
     silProfile,
@@ -145,7 +138,26 @@ $("saveBtn").addEventListener("click", async () => {
     enableValidationTrigger,
   });
 
-  showFeedback("Paramètres enregistrés — test de connexion…", "ok");
+  // 2. Appeler chrome.permissions.request SYNCHRONEMENT dans le gestionnaire de clic
+  //    (évite toute perte du user gesture ; si déjà accordée, Chrome résout immédiatement true sans popup)
+  let granted = true;
+  const originPattern = getLanOriginPattern(agentUrl);
+  if (originPattern) {
+    try {
+      granted = await chrome.permissions.request({ origins: [originPattern] });
+    } catch (_err) {
+      granted = false;
+    }
+  }
+
+  await savePromise;
+
+  if (!granted) {
+    showFeedback("Autorisation réseau LAN refusée pour " + originPattern, "warn");
+  } else {
+    showFeedback("Paramètres enregistrés — test de connexion…", "ok");
+  }
+
   const resp = await refreshHealth();
   if (resp && resp.status && resp.status.connected) {
     showFeedback("Connexion réussie à l'agent local Pharmakode ✓", "ok");

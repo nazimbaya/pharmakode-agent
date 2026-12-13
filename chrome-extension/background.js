@@ -18,7 +18,7 @@ const DEFAULT_CONFIG = {
 
 const ALARM_HEALTH_FLUSH = "pharmakode_health_and_flush";
 const MAX_QUEUE_SIZE = 500;
-const FETCH_TIMEOUT_MS = 4500;
+const FETCH_TIMEOUT_MS = 7000;
 
 function todayKey() {
   const d = new Date();
@@ -186,14 +186,17 @@ async function checkAgentHealth() {
     };
     await saveAgentStatus(st);
     return st;
-  } catch (_err) {
+  } catch (err) {
     await setBadge("offline");
+    const detail = err && err.name === "AbortError"
+      ? "Délai dépassé (essayez l'IP IPv4 directe ex: http://10.x.x.x:17420)."
+      : "Agent local Pharmakode injoignable.";
     const st = {
       connected: false,
       authError: false,
       version: "",
       cachedContactsCount: 0,
-      lastError: "Agent local Pharmakode injoignable.",
+      lastError: detail,
     };
     await saveAgentStatus(st);
     return st;

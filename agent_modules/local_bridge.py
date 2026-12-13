@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import socket
 import threading
 from urllib.parse import urlparse
 
@@ -305,9 +306,26 @@ class LocalBridgeServer:
             def do_POST(self):
                 self._dispatch("POST")
 
+        class _DualStackHTTPServer(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+            allow_reuse_address = True
+
+            def server_bind(self):
+                try:
+                    self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+                except OSError:
+                    pass
+                super().server_bind()
+
         try:
             ThreadingHTTPServer.allow_reuse_address = True
-            self._httpd = ThreadingHTTPServer((self.host, self.port), Handler)
+            if self.host == "0.0.0.0" and socket.has_ipv6:
+                try:
+                    self._httpd = _DualStackHTTPServer(("::", self.port), Handler)
+                except OSError:
+                    self._httpd = ThreadingHTTPServer((self.host, self.port), Handler)
+            else:
+                self._httpd = ThreadingHTTPServer((self.host, self.port), Handler)
         except OSError as exc:
             if self.logger:
                 self.logger.error(

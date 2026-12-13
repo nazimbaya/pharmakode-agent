@@ -509,7 +509,7 @@ def basculer_mode_multi_pc(
     mdns_host = detecter_nom_hote_local()
     url_mdns = f"http://{mdns_host}:{port}" if mdns_host else ""
     url_ip = f"http://{lan_ip}:{port}"
-    url_cible = (url_mdns or url_ip) if activer else f"http://127.0.0.1:{port}"
+    url_cible = (url_ip if lan_ip != "127.0.0.1" else (url_mdns or url_ip)) if activer else f"http://127.0.0.1:{port}"
 
     # Configuration du pare-feu Windows (uniquement sous Windows ou en test injecté)
     firewall_note = ""
@@ -547,7 +547,7 @@ def basculer_mode_multi_pc(
             )
 
     if activer:
-        secours = f" (ou {url_ip})" if url_mdns and lan_ip != "127.0.0.1" else ""
+        secours = f" (ou {url_mdns})" if url_mdns and url_cible != url_mdns else ""
         return (
             True,
             f"Mode Multi-PC activé{firewall_note}. URL PC Accueil : {url_cible}{secours}",
