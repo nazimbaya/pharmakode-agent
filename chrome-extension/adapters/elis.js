@@ -15,8 +15,10 @@
 
   // =========================================================================
   // CONFIGURATION CENTRALISÉE DES SÉLECTEURS eLIS (ASP.NET)
+  // Les règles distantes de `selectors.json` (profil `elis`) surchargent
+  // dynamiquement ces valeurs par défaut en priorité sans republier l'extension.
   // =========================================================================
-  const ELIS_SELECTORS = {
+  const DEFAULT_ELIS_SELECTORS = {
     // Détection des écrans eLIS (URL / chemin .aspx)
     // TODO: calibrer sur poste réel (vérifier le chemin exact IIS du laboratoire)
     urlHints: [/elis/i, /sil/i, /\.aspx(\?|$)/i],
@@ -164,6 +166,40 @@
     },
   };
 
+  let ELIS_SELECTORS = buildEffectiveSelectors(null);
+  let activeSelectorsVersion = "local";
+
+  function buildEffectiveSelectors(remoteProfile) {
+    if (!remoteProfile || typeof remoteProfile !== "object") {
+      return {
+        urlHints: DEFAULT_ELIS_SELECTORS.urlHints.slice(),
+        accueilUrlPatterns: DEFAULT_ELIS_SELECTORS.accueilUrlPatterns.slice(),
+        validationUrlPatterns: DEFAULT_ELIS_SELECTORS.validationUrlPatterns.slice(),
+        accueil: U.mergeSelectorSections(null, DEFAULT_ELIS_SELECTORS.accueil),
+        validation: U.mergeSelectorSections(null, DEFAULT_ELIS_SELECTORS.validation),
+      };
+    }
+    return {
+      urlHints: U.compileRegexList(remoteProfile.urlHints, DEFAULT_ELIS_SELECTORS.urlHints),
+      accueilUrlPatterns: U.compileRegexList(
+        remoteProfile.accueilUrlPatterns,
+        DEFAULT_ELIS_SELECTORS.accueilUrlPatterns
+      ),
+      validationUrlPatterns: U.compileRegexList(
+        remoteProfile.validationUrlPatterns,
+        DEFAULT_ELIS_SELECTORS.validationUrlPatterns
+      ),
+      accueil: U.mergeSelectorSections(remoteProfile.accueil, DEFAULT_ELIS_SELECTORS.accueil),
+      validation: U.mergeSelectorSections(remoteProfile.validation, DEFAULT_ELIS_SELECTORS.validation),
+    };
+  }
+
+  function applyRemoteProfile(remoteProfile, version) {
+    ELIS_SELECTORS = buildEffectiveSelectors(remoteProfile);
+    activeSelectorsVersion = remoteProfile && version ? String(version) : "local";
+    ElisAdapter.selectors = ELIS_SELECTORS;
+  }
+
   function isAspNetPage(doc, loc) {
     const href = String((loc && loc.href) || "");
     if (ELIS_SELECTORS.urlHints.some((rx) => rx.test(href))) return true;
@@ -241,6 +277,7 @@
   const ElisAdapter = {
     name: "elis",
     selectors: ELIS_SELECTORS,
+    applyRemoteProfile,
 
     matches(doc, loc) {
       if (!isAspNetPage(doc, loc)) return false;
@@ -258,6 +295,7 @@
       const extracted = extractFromSelectors(doc, section, true);
       return {
         adapter: "elis",
+        selectorsVersion: activeSelectorsVersion,
         screen: onVal ? "validation" : "accueil",
         nip: extracted.nip || "(non trouvé)",
         idp: extracted.idp || "(non trouvé)",
@@ -270,7 +308,10 @@
     },
 
     attach(ctx) {
-      const { doc, loc, onCapture, onValidated, isDebug, enableValidationTrigger } = ctx;
+      const { doc, loc, onCapture, onValidated, isDebug, enableValidationTrigger, remoteProfile, remoteVersion } = ctx;
+      if (remoteProfile) {
+        applyRemoteProfile(remoteProfile, remoteVersion);
+      }
       const log = U.createLogger(isDebug, "eLIS");
       const PENDING_STORAGE_KEY = "pharmakode_elis_pending_capture";
       const PENDING_TTL_MS = 90000;

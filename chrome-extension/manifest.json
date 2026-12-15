@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Pharmakode SIL Bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Synchronise les coordonnées patients (NIP/IDP + mobile) entre votre SIL web et l'agent local Pharmakode. 100 % local (Loi 18-07).",
   "icons": {
     "16": "icons/icon16.png",
@@ -27,7 +27,9 @@
   "host_permissions": [
     "http://127.0.0.1/*",
     "http://localhost/*",
-    "http://*/*"
+    "http://*/*",
+    "https://pharmakode.dz/*",
+    "https://pharmakode.web.app/*"
   ],
   "optional_host_permissions": [
     "https://*/*"
@@ -44,6 +46,7 @@
       "js": [
         "adapters/base.js",
         "adapters/elis.js",
+        "adapters/remote_sil.js",
         "adapters/generic.js",
         "content.js"
       ],

@@ -65,7 +65,16 @@ def check_chrome_extension_manifest() -> None:
     assert m.get("manifest_version") == 3, "Manifest V3 requis"
     for perm in m.get("host_permissions", []) + m.get("optional_host_permissions", []):
         assert not re.search(r":\d+/", perm), f"Port interdit dans match pattern Chrome MV3 : {perm}"
-    for rel in ("background.js", "content.js", "popup.html", "popup.js", "adapters/base.js", "adapters/elis.js", "adapters/generic.js"):
+    for rel in (
+        "background.js",
+        "content.js",
+        "popup.html",
+        "popup.js",
+        "adapters/base.js",
+        "adapters/elis.js",
+        "adapters/remote_sil.js",
+        "adapters/generic.js",
+    ):
         assert os.path.exists(os.path.join(ext_dir, rel)), f"Fichier extension manquant : {rel}"
     print("[OK] Extension Chrome Manifest V3 validée")
 

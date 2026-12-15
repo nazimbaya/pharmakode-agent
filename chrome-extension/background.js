@@ -17,11 +17,35 @@ const DEFAULT_CONFIG = {
 };
 
 const ALARM_HEALTH_FLUSH = "pharmakode_health_and_flush";
+const ALARM_SYNC_SELECTORS = "pharmakode_sync_selectors";
 const MAX_QUEUE_SIZE = 500;
 const FETCH_TIMEOUT_MS = 4500;
 const DISCOVER_TIMEOUT_MS = 900;
 const DISCOVER_BATCH_SIZE = 32;
 const DISCOVER_COOLDOWN_MS = 45000;
+
+// Lecture seule uniquement (règles CSS publiques, AUCUNE donnée patient ni labo envoyée — Loi 18-07)
+const REMOTE_SELECTORS_URLS = [
+  "https://pharmakode.dz/agent/selectors.json",
+  "https://pharmakode.web.app/agent/selectors.json",
+];
+const REMOTE_SELECTORS_TIMEOUT_MS = 6000;
+const REMOTE_SELECTORS_MAX_BYTES = 131072;
+const REMOTE_SELECTORS_REFRESH_MINUTES = 360; // 6 heures
+const REMOTE_SELECTORS_MIN_INTERVAL_MS = 10 * 60 * 1000; // 10 min hors sync forcée
+const ALLOWED_SECTION_FIELDS = {
+  accueil: ["nip", "idp", "nom", "prenom", "phone", "portalUrl", "saveButtons"],
+  validation: [
+    "nip",
+    "idp",
+    "nom",
+    "prenom",
+    "phone",
+    "portalUrl",
+    "paymentIndicators",
+    "validateButtons",
+  ],
+};
 
 let isScanningSubnet = false;
 let lastScanAtMs = 0;
@@ -485,64 +509,298 @@ async function handleIncomingEvent(kind, payload) {
   return { ok: false, queued: false, error: res.error };
 }
 
-function ensureAlarms() {
-  chrome.alarms.create(ALARM_HEALTH_FLUSH, { periodInMinutes: 1 });
+function sanitizeStringList(list, maxItems, maxItemLen) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > maxItemLen) continue;
+    out.push(trimmed);
+    if (out.length >= maxItems) break;
+  }
+  return out;
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  ensureAlarms();
-  checkAgentHealth().then((st) => {
-    if (st.connected) flushOfflineQueue();
-  });
-});
+function sanitizeRegexPatternList(list, maxItems = 20) {
+  const raw = sanitizeStringList(list, maxItems, 120);
+  const valid = [];
+  for (const pat of raw) {
+    try {
+      // Vérifie que la regex compile sans erreur avant de l'accepter
+      // eslint-disable-next-line no-new
+      new RegExp(pat, "i");
+      valid.push(pat);
+    } catch (_err) {
+      // Ignore pattern invalide
+    }
+  }
+  return valid;
+}
 
-chrome.runtime.onStartup.addListener(() => {
-  ensureAlarms();
-  checkAgentHealth().then((st) => {
-    if (st.connected) flushOfflineQueue();
-  });
-});
+function sanitizeSelectorSection(rawSection, allowedFields) {
+  if (!rawSection || typeof rawSection !== "object") return {};
+  const section = {};
+  for (const field of allowedFields) {
+    if (Array.isArray(rawSection[field])) {
+      const cleaned = sanitizeStringList(rawSection[field], 30, 180);
+      if (cleaned.length > 0) {
+        section[field] = cleaned;
+      }
+    }
+  }
+  return section;
+}
 
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name !== ALARM_HEALTH_FLUSH) return;
-  checkAgentHealth().then((st) => {
-    if (st.connected) flushOfflineQueue();
-  });
-});
-
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (!message || !message.type) return false;
-
-  if (message.type === "CAPTURE_PATIENT" || message.type === "VALIDATION_EVENT") {
-    handleIncomingEvent(message.type, message.payload || {})
-      .then(sendResponse)
-      .catch((err) => sendResponse({ ok: false, error: String(err) }));
-    return true;
+/**
+ * Valide et assainit strictement le fichier distant selectors.json avant mise en cache.
+ * Rejette tout schéma inconnu ou profil malformé pour ne jamais casser l'extension sur le terrain.
+ */
+function validateRemoteSelectorsPayload(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, error: "Payload JSON invalide." };
+  }
+  if (Number(raw.schema_version) !== 1) {
+    return { ok: false, error: "Version de schéma selectors.json non supportée." };
+  }
+  const version = String(raw.version || "").trim().slice(0, 40);
+  if (!version) {
+    return { ok: false, error: "Champ 'version' manquant dans selectors.json." };
+  }
+  if (!raw.profiles || typeof raw.profiles !== "object" || Array.isArray(raw.profiles)) {
+    return { ok: false, error: "Objet 'profiles' manquant dans selectors.json." };
   }
 
-  if (message.type === "CHECK_HEALTH" || message.type === "DISCOVER_AGENT") {
-    const forceDiscover = message.type === "DISCOVER_AGENT";
-    checkAgentHealth({ allowAutoDiscover: true, forceDiscover })
-      .then(async (st) => {
-        if (st.connected) await flushOfflineQueue();
-        const stored = await chrome.storage.local.get(["agentUrl", "offlineQueue", "dailyStats"]);
-        sendResponse({
-          status: st,
-          agentUrl: stored.agentUrl || DEFAULT_CONFIG.agentUrl,
-          queueLength: Array.isArray(stored.offlineQueue) ? stored.offlineQueue.length : 0,
-          dailyStats: stored.dailyStats || { date: todayKey(), syncedCount: 0 },
-        });
-      })
-      .catch((err) => sendResponse({ error: String(err) }));
-    return true;
+  const profiles = {};
+  const entries = Object.entries(raw.profiles).slice(0, 40);
+  for (const [rawId, prof] of entries) {
+    const id = String(rawId || "").trim().toLowerCase();
+    if (!/^[a-z0-9_-]{2,32}$/.test(id)) continue;
+    if (!prof || typeof prof !== "object" || Array.isArray(prof)) continue;
+
+    const engine = prof.engine === "elis" ? "elis" : "declarative";
+    const label = String(prof.label || id).trim().slice(0, 64) || id;
+    const accueil = sanitizeSelectorSection(prof.accueil, ALLOWED_SECTION_FIELDS.accueil);
+    const validation = sanitizeSelectorSection(prof.validation, ALLOWED_SECTION_FIELDS.validation);
+
+    if (Object.keys(accueil).length === 0 && Object.keys(validation).length === 0) {
+      continue;
+    }
+
+    profiles[id] = {
+      id,
+      label,
+      engine,
+      urlHints: sanitizeRegexPatternList(prof.urlHints, 20),
+      domHints: sanitizeStringList(prof.domHints, 15, 160),
+      accueilUrlPatterns: sanitizeRegexPatternList(prof.accueilUrlPatterns, 20),
+      validationUrlPatterns: sanitizeRegexPatternList(prof.validationUrlPatterns, 20),
+      accueil,
+      validation,
+    };
   }
 
-  if (message.type === "FLUSH_QUEUE") {
-    flushOfflineQueue()
-      .then(sendResponse)
-      .catch((err) => sendResponse({ flushed: 0, error: String(err) }));
-    return true;
+  if (Object.keys(profiles).length === 0) {
+    return { ok: false, error: "Aucun profil SIL valide dans selectors.json." };
   }
 
-  return false;
-});
+  return {
+    ok: true,
+    config: {
+      schema_version: 1,
+      version,
+      updated_at: String(raw.updated_at || "").trim().slice(0, 40),
+      notes: String(raw.notes || "").trim().slice(0, 200),
+      profiles,
+    },
+  };
+}
+
+function summarizeRemoteProfiles(remoteSelectors) {
+  if (!remoteSelectors || !remoteSelectors.profiles) return [];
+  return Object.values(remoteSelectors.profiles).map((p) => ({
+    id: p.id,
+    label: p.label,
+    engine: p.engine,
+  }));
+}
+
+async function syncRemoteSelectors(force = false) {
+  const stored = await chrome.storage.local.get(["remoteSelectors", "remoteSelectorsMeta"]);
+  const prevMeta = stored.remoteSelectorsMeta || null;
+  if (!force && prevMeta && prevMeta.fetchedAtIso && stored.remoteSelectors) {
+    const ageMs = Date.now() - Date.parse(prevMeta.fetchedAtIso);
+    if (!Number.isNaN(ageMs) && ageMs >= 0 && ageMs < REMOTE_SELECTORS_MIN_INTERVAL_MS) {
+      return {
+        ok: true,
+        cached: true,
+        meta: prevMeta,
+        profiles: summarizeRemoteProfiles(stored.remoteSelectors),
+      };
+    }
+  }
+
+  let lastError = "Serveur de règles injoignable (mode hors ligne actif).";
+  for (const baseUrl of REMOTE_SELECTORS_URLS) {
+    try {
+      const url = force ? `${baseUrl}?t=${Date.now()}` : baseUrl;
+      const resp = await fetchWithTimeout(
+        url,
+        {
+          method: "GET",
+          cache: force ? "no-cache" : "default",
+          headers: { Accept: "application/json" },
+        },
+        REMOTE_SELECTORS_TIMEOUT_MS
+      );
+      if (!resp.ok) {
+        lastError = `HTTP ${resp.status} sur ${baseUrl}`;
+        continue;
+      }
+      const rawText = await resp.text();
+      if (rawText.length > REMOTE_SELECTORS_MAX_BYTES) {
+        lastError = "Fichier selectors.json trop volumineux.";
+        continue;
+      }
+      const parsed = JSON.parse(rawText);
+      const validated = validateRemoteSelectorsPayload(parsed);
+      if (!validated.ok) {
+        lastError = validated.error;
+        continue;
+      }
+
+      const meta = {
+        version: validated.config.version,
+        updatedAt: validated.config.updated_at || "",
+        fetchedAtIso: new Date().toISOString(),
+        source: baseUrl,
+        profileCount: Object.keys(validated.config.profiles).length,
+        lastError: "",
+      };
+      await chrome.storage.local.set({
+        remoteSelectors: validated.config,
+        remoteSelectorsMeta: meta,
+      });
+      return {
+        ok: true,
+        cached: false,
+        meta,
+        profiles: summarizeRemoteProfiles(validated.config),
+      };
+    } catch (err) {
+      lastError = err && err.name === "AbortError"
+        ? "Délai dépassé lors de la synchronisation des règles SIL."
+        : "Impossible de joindre pharmakode.dz (règles locales utilisées).";
+    }
+  }
+
+  // Fallback silencieux : on conserve intact le dernier cache remoteSelectors
+  const fallbackMeta = {
+    ...(prevMeta || {}),
+    lastAttemptIso: new Date().toISOString(),
+    lastError,
+  };
+  await chrome.storage.local.set({ remoteSelectorsMeta: fallbackMeta });
+  return {
+    ok: false,
+    cached: Boolean(stored.remoteSelectors),
+    meta: fallbackMeta,
+    profiles: summarizeRemoteProfiles(stored.remoteSelectors),
+    error: lastError,
+  };
+}
+
+function ensureAlarms() {
+  chrome.alarms.create(ALARM_HEALTH_FLUSH, { periodInMinutes: 1 });
+  chrome.alarms.create(ALARM_SYNC_SELECTORS, { periodInMinutes: REMOTE_SELECTORS_REFRESH_MINUTES });
+}
+
+if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onInstalled) {
+  chrome.runtime.onInstalled.addListener(() => {
+    ensureAlarms();
+    syncRemoteSelectors(true).catch(() => {});
+    checkAgentHealth().then((st) => {
+      if (st.connected) flushOfflineQueue();
+    });
+  });
+
+  chrome.runtime.onStartup.addListener(() => {
+    ensureAlarms();
+    syncRemoteSelectors(false).catch(() => {});
+    checkAgentHealth().then((st) => {
+      if (st.connected) flushOfflineQueue();
+    });
+  });
+
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === ALARM_HEALTH_FLUSH) {
+      checkAgentHealth().then((st) => {
+        if (st.connected) flushOfflineQueue();
+      });
+      return;
+    }
+    if (alarm.name === ALARM_SYNC_SELECTORS) {
+      syncRemoteSelectors(false).catch(() => {});
+    }
+  });
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!message || !message.type) return false;
+
+    if (message.type === "CAPTURE_PATIENT" || message.type === "VALIDATION_EVENT") {
+      handleIncomingEvent(message.type, message.payload || {})
+        .then(sendResponse)
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (message.type === "CHECK_HEALTH" || message.type === "DISCOVER_AGENT") {
+      const forceDiscover = message.type === "DISCOVER_AGENT";
+      checkAgentHealth({ allowAutoDiscover: true, forceDiscover })
+        .then(async (st) => {
+          if (st.connected) await flushOfflineQueue();
+          const stored = await chrome.storage.local.get([
+            "agentUrl",
+            "offlineQueue",
+            "dailyStats",
+            "remoteSelectors",
+            "remoteSelectorsMeta",
+          ]);
+          sendResponse({
+            status: st,
+            agentUrl: stored.agentUrl || DEFAULT_CONFIG.agentUrl,
+            queueLength: Array.isArray(stored.offlineQueue) ? stored.offlineQueue.length : 0,
+            dailyStats: stored.dailyStats || { date: todayKey(), syncedCount: 0 },
+            remoteSelectorsMeta: stored.remoteSelectorsMeta || null,
+            remoteProfiles: summarizeRemoteProfiles(stored.remoteSelectors),
+          });
+        })
+        .catch((err) => sendResponse({ error: String(err) }));
+      return true;
+    }
+
+    if (message.type === "SYNC_REMOTE_SELECTORS") {
+      syncRemoteSelectors(Boolean(message.force !== false))
+        .then(sendResponse)
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (message.type === "FLUSH_QUEUE") {
+      flushOfflineQueue()
+        .then(sendResponse)
+        .catch((err) => sendResponse({ flushed: 0, error: String(err) }));
+      return true;
+    }
+
+    return false;
+  });
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    validateRemoteSelectorsPayload,
+    isAllowedLocalAgentUrl,
+    summarizeRemoteProfiles,
+  };
+}

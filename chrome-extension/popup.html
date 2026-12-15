@@ -239,6 +239,20 @@
     }
     .inspect-box.show { display: block; }
 
+    .rules-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: #f8faf9;
+      border: 1px dashed var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .rules-bar strong { color: var(--ink); font-weight: 600; }
+
     .footer {
       text-align: center;
       font-size: 10.5px;
@@ -295,10 +309,15 @@
       <div class="field">
         <label for="silProfile">Profil SIL actif</label>
         <select id="silProfile">
-          <option value="auto">Automatique (détecte eLIS puis générique)</option>
+          <option value="auto">Automatique (eLIS, SIL distants, puis générique)</option>
           <option value="elis">eLIS (ASP.NET WebForms)</option>
           <option value="custom">Générique / Personnalisé</option>
         </select>
+      </div>
+
+      <div class="rules-bar">
+        <span id="rulesStatus">Règles SIL : <strong>locales intégrées</strong></span>
+        <button id="syncRulesBtn" type="button" class="btn-mini" title="Télécharger les derniers sélecteurs SIL depuis pharmakode.dz">↻ Synchro</button>
       </div>
 
       <div class="field">

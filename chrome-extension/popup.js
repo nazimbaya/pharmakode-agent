@@ -19,6 +19,55 @@ function showFeedback(text, level) {
   el.textContent = text;
 }
 
+function renderRemoteRules(meta, profiles, preferredValue) {
+  const select = $("silProfile");
+  const currentValue = preferredValue || select.value || "auto";
+
+  // Conserver les 3 options de base, puis injecter dynamiquement les profils SIL distants
+  const baseOptions = [
+    { value: "auto", label: "Automatique (eLIS, SIL distants, puis générique)" },
+    { value: "elis", label: "eLIS (ASP.NET WebForms)" },
+  ];
+  const extraProfiles = Array.isArray(profiles)
+    ? profiles.filter((p) => p && p.id && p.id !== "elis" && p.id !== "auto" && p.id !== "custom")
+    : [];
+
+  select.innerHTML = "";
+  for (const opt of baseOptions) {
+    const el = document.createElement("option");
+    el.value = opt.value;
+    el.textContent = opt.label;
+    select.appendChild(el);
+  }
+  for (const prof of extraProfiles) {
+    const el = document.createElement("option");
+    el.value = prof.id;
+    el.textContent = `${prof.label || prof.id} (distant)`;
+    select.appendChild(el);
+  }
+  const customOpt = document.createElement("option");
+  customOpt.value = "custom";
+  customOpt.textContent = "Générique / Personnalisé";
+  select.appendChild(customOpt);
+
+  const hasCurrent = Array.from(select.options).some((o) => o.value === currentValue);
+  select.value = hasCurrent ? currentValue : "auto";
+
+  const rulesEl = $("rulesStatus");
+  if (!rulesEl) return;
+  rulesEl.textContent = "Règles SIL : ";
+  const strong = document.createElement("strong");
+  if (meta && meta.version) {
+    const count = Number(meta.profileCount || (Array.isArray(profiles) ? profiles.length : 0));
+    strong.textContent = `v${meta.version}`;
+    rulesEl.appendChild(strong);
+    rulesEl.appendChild(document.createTextNode(` (${count} profils)`));
+  } else {
+    strong.textContent = "locales intégrées";
+    rulesEl.appendChild(strong);
+  }
+}
+
 function renderStatus(status, queueLength, dailyStats) {
   const pill = $("statusPill");
   const statusText = $("statusText");
@@ -80,6 +129,9 @@ async function refreshHealth(forceDiscover = false) {
       if (resp.agentUrl) {
         $("agentUrl").value = resp.agentUrl;
       }
+      if (resp.remoteSelectorsMeta || resp.remoteProfiles) {
+        renderRemoteRules(resp.remoteSelectorsMeta, resp.remoteProfiles);
+      }
       renderStatus(resp.status, resp.queueLength || 0, resp.dailyStats);
       if (resp.status && resp.status.connected && resp.status.autoRecovered) {
         showFeedback("Nouvelle IP détectée automatiquement : " + resp.agentUrl + " ✓", "ok");
@@ -100,11 +152,16 @@ async function loadForm() {
     "agentStatus",
     "offlineQueue",
     "dailyStats",
+    "remoteSelectors",
+    "remoteSelectorsMeta",
   ]);
 
   $("agentUrl").value = stored.agentUrl || "http://127.0.0.1:17420";
   $("localKey").value = stored.localKey || "";
-  $("silProfile").value = stored.silProfile || "auto";
+  const storedProfiles = stored.remoteSelectors && stored.remoteSelectors.profiles
+    ? Object.values(stored.remoteSelectors.profiles).map((p) => ({ id: p.id, label: p.label, engine: p.engine }))
+    : [];
+  renderRemoteRules(stored.remoteSelectorsMeta || null, storedProfiles, stored.silProfile || "auto");
   $("silHostFilter").value = stored.silHostFilter || "";
   $("debugMode").checked = Boolean(stored.debugMode);
   $("enableValidationTrigger").checked = Boolean(stored.enableValidationTrigger);
@@ -194,6 +251,29 @@ $("saveBtn").addEventListener("click", async () => {
   if (resp && resp.status && resp.status.connected) {
     showFeedback("Connexion réussie à l'agent local Pharmakode ✓", "ok");
   }
+});
+
+$("syncRulesBtn").addEventListener("click", () => {
+  const btn = $("syncRulesBtn");
+  btn.disabled = true;
+  btn.textContent = "Synchro…";
+  chrome.runtime.sendMessage({ type: "SYNC_REMOTE_SELECTORS", force: true }, (resp) => {
+    btn.disabled = false;
+    btn.textContent = "↻ Synchro";
+    if (chrome.runtime.lastError || !resp) {
+      showFeedback("Impossible de synchroniser les règles SIL.", "err");
+      return;
+    }
+    renderRemoteRules(resp.meta || null, resp.profiles || []);
+    if (resp.ok) {
+      showFeedback(
+        `Règles SIL synchronisées (v${resp.meta && resp.meta.version ? resp.meta.version : "?"}) ✓`,
+        "ok"
+      );
+    } else {
+      showFeedback(resp.error || "Mode hors ligne : règles locales conservées.", "warn");
+    }
+  });
 });
 
 $("inspectBtn").addEventListener("click", async () => {

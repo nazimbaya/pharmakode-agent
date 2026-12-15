@@ -190,6 +190,52 @@
     return { value: "", selector: null };
   }
 
+  function compileRegexList(patterns, fallbackRegexes) {
+    const out = [];
+    if (Array.isArray(patterns)) {
+      for (const pat of patterns) {
+        if (pat instanceof RegExp) {
+          out.push(pat);
+        } else if (typeof pat === "string" && pat.trim()) {
+          try {
+            out.push(new RegExp(pat.trim(), "i"));
+          } catch (_err) {
+            // Ignore regex distante invalide
+          }
+        }
+      }
+    }
+    if (out.length > 0) return out;
+    return Array.isArray(fallbackRegexes) ? fallbackRegexes.slice() : [];
+  }
+
+  function mergeSelectorLists(remoteList, fallbackList) {
+    const seen = new Set();
+    const out = [];
+    for (const src of [remoteList, fallbackList]) {
+      if (!Array.isArray(src)) continue;
+      for (const sel of src) {
+        if (typeof sel !== "string") continue;
+        const clean = sel.trim();
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+      }
+    }
+    return out;
+  }
+
+  function mergeSelectorSections(remoteSection, fallbackSection) {
+    const r = remoteSection && typeof remoteSection === "object" ? remoteSection : {};
+    const f = fallbackSection && typeof fallbackSection === "object" ? fallbackSection : {};
+    const keys = new Set([...Object.keys(f), ...Object.keys(r)]);
+    const merged = {};
+    for (const k of keys) {
+      merged[k] = mergeSelectorLists(r[k], f[k]);
+    }
+    return merged;
+  }
+
   function createLogger(isDebugFn, tag) {
     return function log(...args) {
       if (typeof isDebugFn === "function" && isDebugFn()) {
@@ -217,6 +263,9 @@
     getLabelTextForInput,
     readFirstSelectorValue,
     readFirstPortalUrl,
+    compileRegexList,
+    mergeSelectorLists,
+    mergeSelectorSections,
     createLogger,
     registerAdapter,
   };
