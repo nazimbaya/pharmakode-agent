@@ -30,6 +30,7 @@ jobs:
           node --check chrome-extension/popup.js
           node --check chrome-extension/adapters/base.js
           node --check chrome-extension/adapters/elis.js
+          node --check chrome-extension/adapters/remote_sil.js
           node --check chrome-extension/adapters/generic.js
 
       - name: Compiler agent_pharmakode (--onedir avec icône, OCR local, diagnostic et auto-update)
